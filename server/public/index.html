@@ -17,6 +17,7 @@
       --accent: #2563eb;
       --accent-soft: #eff6ff;
       --ok: #10b981;
+      --ok-soft: #ecfdf5;
       --warn: #b45309;
       --warn-bg: #fffbeb;
       --warn-border: #fde68a;
@@ -146,22 +147,15 @@
       gap: 7px;
       margin-bottom: 8px;
     }
-    .agent-card.active {
-      border-color: #93c5fd;
-    }
-    .agent-card.disabled {
-      opacity: 0.6;
-    }
+    .agent-card.active { border-color: #93c5fd; }
+    .agent-card.disabled { opacity: 0.6; }
     .agent-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
     }
-    .agent-name {
-      font-weight: 600;
-      font-size: 14px;
-    }
+    .agent-name { font-weight: 600; font-size: 14px; }
     .agent-meta {
       font-family: var(--mono);
       font-size: 11px;
@@ -177,11 +171,10 @@
       white-space: nowrap;
     }
     .badge.ok {
-      background: #ecfdf5;
+      background: var(--ok-soft);
       color: #059669;
     }
 
-    /* 16px prevents iOS Safari auto-zoom on focus */
     .field-input {
       width: 100%;
       background: var(--bg);
@@ -193,9 +186,7 @@
       font-size: 16px;
       outline: none;
     }
-    .field-input:focus {
-      border-color: var(--accent);
-    }
+    .field-input:focus { border-color: var(--accent); }
 
     /* Project Tree */
     .project-tree {
@@ -216,9 +207,7 @@
       padding: 4px 6px;
       border-radius: 8px;
     }
-    .project-header.active {
-      background: #eef2f8;
-    }
+    .project-header.active { background: #eef2f8; }
     .project-name {
       font-size: 13px;
       font-weight: 600;
@@ -248,7 +237,6 @@
       border-color: var(--border);
       color: var(--ink);
     }
-
     .session-item {
       text-align: left;
       background: transparent;
@@ -285,15 +273,13 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 0 12px;
+      padding: 0 14px;
       padding-top: env(safe-area-inset-top);
       border-bottom: 1px solid var(--border);
       background: var(--bg);
       flex-shrink: 0;
     }
-    body.kb-open .topbar {
-      height: 44px;
-    }
+    body.kb-open .topbar { height: 44px; }
 
     .topbar-left {
       display: flex;
@@ -301,7 +287,6 @@
       gap: 6px;
       min-width: 0;
     }
-
     .chat-title {
       font-weight: 600;
       font-size: 15px;
@@ -310,34 +295,56 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-
     .topbar-right {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 8px;
       flex-shrink: 0;
     }
 
-    .status-pill {
+    /* Clean top-right Pro tier pill */
+    .pro-pill {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
-      font-size: 12px;
-      padding: 4px 10px;
+      gap: 5px;
+      padding: 4px 11px;
       border-radius: 99px;
-      border: 1px solid var(--border);
+      border: 1px solid #dbeafe;
+      background: #eff6ff;
+      color: #1d4ed8;
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+    }
+    .pro-pill:hover:not(:disabled) {
+      background: #dbeafe;
+      border-color: #93c5fd;
+    }
+    .pro-pill.offline {
+      border-color: #fecaca;
+      background: #fef2f2;
+      color: var(--danger);
+    }
+
+    .account-popover {
+      position: fixed;
+      top: 56px;
+      right: 12px;
+      width: 256px;
       background: var(--bg);
-      color: var(--ink-2);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
+      padding: 13px 14px;
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 60;
     }
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--ink-3);
-    }
-    .dot.connected { background: var(--ok); }
-    .dot.busy { background: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); }
-    .dot.error { background: var(--danger); }
+    .account-popover.show { display: flex; }
+    .account-name { font-size: 14px; font-weight: 600; color: var(--ink); }
+    .account-email { font-size: 12px; color: var(--ink-2); word-break: break-all; }
+    .account-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 
     .error-banner {
       background: var(--danger-bg);
@@ -359,7 +366,7 @@
       padding: 18px 16px 12px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 18px;
       max-width: 780px;
       width: 100%;
       margin: 0 auto;
@@ -386,11 +393,9 @@
     .msg {
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 6px;
     }
-    .msg.user {
-      align-items: flex-end;
-    }
+    .msg.user { align-items: flex-end; }
     .msg.user .msg-bubble {
       background: var(--bg);
       border: 1px solid var(--border);
@@ -406,6 +411,9 @@
       width: 100%;
       color: var(--ink);
       word-break: break-word;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
     }
 
     .msg-meta {
@@ -416,9 +424,7 @@
       color: var(--ink-3);
       padding: 0 2px;
     }
-    .msg.user .msg-meta {
-      justify-content: flex-end;
-    }
+    .msg.user .msg-meta { justify-content: flex-end; }
     .mini-action {
       border: none;
       background: transparent;
@@ -431,53 +437,8 @@
       justify-content: center;
       line-height: 1;
     }
-    .mini-action:hover {
-      background: var(--surface);
-      color: var(--ink);
-    }
-    .mini-action.copied {
-      color: var(--ok);
-    }
-
-    .avatar-btn {
-      width: 30px;
-      height: 30px;
-      padding: 0;
-      border-radius: 50%;
-      border: 1px solid #bfdbfe;
-      background: linear-gradient(135deg, #eff6ff 0%, #dbeafe 100%);
-      color: #1d4ed8;
-      font-size: 13px;
-      font-weight: 600;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-    .avatar-btn:hover:not(:disabled) {
-      border-color: #93c5fd;
-      background: #dbeafe;
-    }
-
-    .account-popover {
-      position: fixed;
-      top: 56px;
-      right: 12px;
-      width: 248px;
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      border-radius: 14px;
-      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
-      padding: 12px 14px;
-      display: none;
-      flex-direction: column;
-      gap: 6px;
-      z-index: 60;
-    }
-    .account-popover.show { display: flex; }
-    .account-name { font-size: 14px; font-weight: 600; color: var(--ink); }
-    .account-email { font-size: 12px; color: var(--ink-2); word-break: break-all; }
-    .account-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+    .mini-action:hover { background: var(--surface); color: var(--ink); }
+    .mini-action.copied { color: var(--ok); }
 
     .msg-body p { margin: 0 0 10px 0; }
     .msg-body p:last-child { margin-bottom: 0; }
@@ -500,56 +461,205 @@
       padding: 2px 5px;
       border-radius: 5px;
     }
-    .msg-body pre code {
-      background: transparent;
-      padding: 0;
+    .msg-body pre code { background: transparent; padding: 0; }
+
+    /* Antigravity-style Thinking Block */
+    details.thought-block {
+      margin: 0;
+    }
+    details.thought-block summary {
+      list-style: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--ink-3);
+      padding: 2px 6px 2px 0;
+      border-radius: 6px;
+    }
+    details.thought-block summary::-webkit-details-marker { display: none; }
+    details.thought-block summary:hover { color: var(--ink-2); }
+    .thought-chevron {
+      transition: transform 0.15s ease;
+      display: inline-flex;
+    }
+    details.thought-block[open] .thought-chevron {
+      transform: rotate(90deg);
+    }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 0.35; transform: scale(0.85); }
+      50% { opacity: 1; transform: scale(1.1); }
+    }
+    .thought-body {
+      margin: 6px 0 2px 4px;
+      padding: 2px 0 2px 12px;
+      border-left: 2px solid var(--border);
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--ink-2);
+      white-space: pre-wrap;
+      word-break: break-word;
     }
 
-    details.fold {
+    /* Antigravity-style Collapsible Tool Card */
+    details.tool-card {
       background: var(--sidebar);
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 7px 12px;
-      margin-bottom: 9px;
-      font-size: 12.5px;
-      color: var(--ink-2);
+      overflow: hidden;
     }
-    details.fold summary {
-      cursor: pointer;
-      user-select: none;
-      font-weight: 500;
-    }
-    details.fold pre {
-      margin: 8px 0 0 0;
-      white-space: pre-wrap;
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--ink-2);
-      background: transparent;
-      border: none;
-      padding: 0;
-    }
-
-    .tool-list {
-      display: flex;
-      flex-direction: column;
-      gap: 5px;
-      margin-bottom: 9px;
-    }
-    .tool-pill {
+    details.tool-card summary {
+      list-style: none;
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      background: var(--sidebar);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 6px 10px;
-      font-size: 12px;
+      padding: 8px 11px;
+      cursor: pointer;
+      user-select: none;
+      font-size: 13px;
+    }
+    details.tool-card summary::-webkit-details-marker { display: none; }
+    details.tool-card summary:hover { background: #f1f3f7; }
+
+    .tool-head-left {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      min-width: 0;
+      flex: 1;
+    }
+    .tool-icon {
+      width: 16px;
+      height: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .tool-icon.running { color: var(--accent); }
+    .tool-icon.completed { color: var(--ok); }
+    .tool-icon.failed { color: var(--danger); }
+    .spin { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    .tool-kind-tag {
+      font-size: 11px;
       color: var(--ink-2);
+      background: var(--bg);
+      border: 1px solid var(--border);
+      padding: 1px 6px;
+      border-radius: 6px;
+      flex-shrink: 0;
+    }
+    .tool-title-text {
       font-family: var(--mono);
+      font-size: 12.5px;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+    .tool-head-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11.5px;
+      color: var(--ink-3);
+      flex-shrink: 0;
+    }
+    .tool-chevron {
+      transition: transform 0.15s ease;
+      display: inline-flex;
+    }
+    details.tool-card[open] .tool-chevron {
+      transform: rotate(180deg);
     }
 
+    .tool-detail {
+      border-top: 1px solid var(--border);
+      background: var(--bg);
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      font-size: 12px;
+    }
+    .tool-sublabel {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-3);
+      margin-bottom: 3px;
+    }
+    .tool-pre {
+      margin: 0;
+      padding: 8px 10px;
+      background: #f6f8fa;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--ink);
+      white-space: pre-wrap;
+      word-break: break-all;
+      max-height: 220px;
+      overflow: auto;
+    }
+    .tool-loc-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+    .tool-loc-pill {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--surface);
+      color: var(--ink-2);
+      word-break: break-all;
+    }
+
+    /* Plan Checklist Card */
+    .plan-card {
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .plan-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-2);
+    }
+    .plan-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 7px;
+      font-size: 13px;
+      color: var(--ink);
+    }
+    .plan-item.done { color: var(--ink-3); }
+
+    /* Permissions */
     .perm-tray {
       padding: 0 14px;
       max-width: 780px;
@@ -583,21 +693,15 @@
       margin-bottom: 8px;
       white-space: pre-wrap;
     }
-    .perm-actions {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-    }
+    .perm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
-    /* Floating Composer Card */
+    /* Floating Composer */
     .composer-shell {
       padding: 6px 12px calc(10px + env(safe-area-inset-bottom));
       background: var(--bg);
       flex-shrink: 0;
     }
-    body.kb-open .composer-shell {
-      padding: 4px 10px 6px;
-    }
+    body.kb-open .composer-shell { padding: 4px 10px 6px; }
 
     .composer-card {
       max-width: 780px;
@@ -616,11 +720,8 @@
       padding: 8px 11px 6px;
       gap: 6px;
     }
-    .composer-card:focus-within {
-      border-color: #b7c2d6;
-    }
+    .composer-card:focus-within { border-color: #b7c2d6; }
 
-    /* 16px prevents iOS Safari auto-zoom when focusing textarea */
     .composer-card textarea {
       width: 100%;
       resize: none;
@@ -635,9 +736,7 @@
       padding: 0 2px;
       outline: none;
     }
-    .composer-card textarea::placeholder {
-      color: var(--ink-3);
-    }
+    .composer-card textarea::placeholder { color: var(--ink-3); }
 
     .composer-bar {
       display: flex;
@@ -645,7 +744,6 @@
       justify-content: space-between;
       gap: 8px;
     }
-
     .composer-left {
       display: flex;
       align-items: center;
@@ -654,7 +752,6 @@
       flex: 1;
       overflow: hidden;
     }
-
     .model-trigger {
       display: inline-flex;
       align-items: center;
@@ -670,9 +767,7 @@
       overflow: hidden;
       text-overflow: ellipsis;
     }
-    .model-trigger:hover:not(:disabled) {
-      background: var(--surface);
-    }
+    .model-trigger:hover:not(:disabled) { background: var(--surface); }
     .sparkle { color: #4285f4; font-size: 14px; flex-shrink: 0; }
     .model-sub { color: var(--ink-3); font-weight: 400; }
 
@@ -695,12 +790,9 @@
       color: #9ca3af;
       opacity: 1;
     }
-    .send-circle.stop {
-      background: var(--danger);
-      color: #ffffff;
-    }
+    .send-circle.stop { background: var(--danger); color: #ffffff; }
 
-    /* Bottom Sheet Modal for Model / Thinking / Mode */
+    /* Bottom Sheet Modal */
     .sheet-backdrop {
       position: fixed;
       inset: 0;
@@ -738,23 +830,14 @@
       align-items: center;
       justify-content: space-between;
     }
-    .sheet-head h3 {
-      margin: 0;
-      font-size: 15px;
-      font-weight: 600;
-    }
-
+    .sheet-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
     .cfg-group-title {
       font-size: 12px;
       font-weight: 600;
       color: var(--ink-3);
       margin-bottom: 7px;
     }
-    .cfg-chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 7px;
-    }
+    .cfg-chips { display: flex; flex-wrap: wrap; gap: 7px; }
     .cfg-chip {
       font-size: 13px;
       padding: 6px 12px;
@@ -857,14 +940,10 @@
           <div class="chat-title" id="chatTitle">Agy Desk</div>
         </div>
         <div class="topbar-right">
-          <button class="status-pill" id="quickConnectBtn">
-            <span class="dot" id="statusDot"></span>
-            <span id="statusText">连接 agy</span>
-          </button>
-          <button class="icon-btn" id="newSessionBtn" title="新对话" disabled>＋</button>
-          <button class="avatar-btn" id="avatarBtn" title="当前账号" style="display:none">A</button>
+          <button class="pro-pill" id="tierBtn" title="账号与订阅信息">Pro</button>
         </div>
       </header>
+
       <div class="account-popover" id="accountPopover">
         <div class="account-name" id="accountName">--</div>
         <div class="account-email" id="accountEmail">--</div>
@@ -920,17 +999,13 @@
   <script>
     const els = {
       appShell: document.getElementById('appShell'),
-      statusDot: document.getElementById('statusDot'),
-      statusText: document.getElementById('statusText'),
       chatTitle: document.getElementById('chatTitle'),
-      newSessionBtn: document.getElementById('newSessionBtn'),
-      avatarBtn: document.getElementById('avatarBtn'),
+      tierBtn: document.getElementById('tierBtn'),
       accountPopover: document.getElementById('accountPopover'),
       accountName: document.getElementById('accountName'),
       accountEmail: document.getElementById('accountEmail'),
       accountTags: document.getElementById('accountTags'),
       inlineNewBtn: document.getElementById('inlineNewBtn'),
-      quickConnectBtn: document.getElementById('quickConnectBtn'),
       agentList: document.getElementById('agentList'),
       cwdInput: document.getElementById('cwdInput'),
       applyCwdBtn: document.getElementById('applyCwdBtn'),
@@ -944,7 +1019,6 @@
       modelLabel: document.getElementById('modelLabel'),
       thoughtLabel: document.getElementById('thoughtLabel'),
       sheetBackdrop: document.getElementById('sheetBackdrop'),
-      sheetPanel: document.getElementById('sheetPanel'),
       closeSheetBtn: document.getElementById('closeSheetBtn'),
       configSheetBody: document.getElementById('configSheetBody'),
       sidebar: document.getElementById('sidebar'),
@@ -956,17 +1030,45 @@
       authErr: document.getElementById('authErr'),
     };
 
+    const COPY_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+    const CHECK_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+    const CHEVRON_RIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+    const CHEVRON_DOWN_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+    const SPINNER_SVG = '<svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+    const FAIL_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+
+    const KIND_LABEL = {
+      read: '读取',
+      edit: '编辑',
+      delete: '删除',
+      move: '移动',
+      search: '搜索',
+      execute: '命令',
+      think: '思考',
+      fetch: '网络',
+      switch_mode: '模式',
+      other: '工具',
+    };
+
+    const STATUS_LABEL = {
+      pending: '准备中',
+      in_progress: '执行中',
+      completed: '已完成',
+      failed: '失败',
+    };
+
     let snapshot = null;
     let ws = null;
     let reconnectTimer = null;
+    let gatewayOnline = true;
+    let checkingOnline = false;
 
-    // Incremental message DOM cache (id -> { wrap, body, fold, foldSummary, foldPre, toolsWrap, errEl, lastSig })
     const msgDomMap = new Map();
     let lastSidebarKey = '';
     let lastPermKey = '';
     let lastConfigKey = '';
 
-    // 1. Mobile VisualViewport keyboard lock (prevents iOS topbar push-off & jitter)
+    // 1. VisualViewport lock for mobile soft keyboard
     let baselineHeight = window.innerHeight;
     function syncViewport() {
       const vv = window.visualViewport;
@@ -1028,18 +1130,15 @@
       if (e.target === els.sheetBackdrop) closeSheet();
     };
 
-    els.avatarBtn.onclick = (e) => {
+    els.tierBtn.onclick = (e) => {
       e.stopPropagation();
       els.accountPopover.classList.toggle('show');
     };
     document.addEventListener('click', (e) => {
-      if (!els.accountPopover.contains(e.target) && e.target !== els.avatarBtn) {
+      if (!els.accountPopover.contains(e.target) && e.target !== els.tierBtn) {
         els.accountPopover.classList.remove('show');
       }
     });
-
-    const COPY_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-    const CHECK_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 
     async function copyTextReliable(text) {
       if (navigator.clipboard && window.isSecureContext) {
@@ -1089,6 +1188,23 @@
       return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     }
 
+    function formatDuration(start, end) {
+      if (!start) return '';
+      const ms = Math.max(0, (end || Date.now()) - start);
+      if (ms < 1000) return `${ms}ms`;
+      return `${(ms / 1000).toFixed(1)}s`;
+    }
+
+    function shortTierLabel(tierName) {
+      if (!tierName) return 'Pro';
+      if (/ultra/i.test(tierName)) return 'Ultra';
+      if (/pro/i.test(tierName)) return 'Pro';
+      if (/enterprise/i.test(tierName)) return 'Enterprise';
+      if (/team/i.test(tierName)) return 'Team';
+      if (/free/i.test(tierName)) return 'Free';
+      return tierName;
+    }
+
     function renderMarkdown(text) {
       const raw = String(text || '');
       const parts = raw.split(/```([\w-]*)\n?([\s\S]*?)```/g);
@@ -1108,7 +1224,7 @@
           html += `<pre><code>${code}</code></pre>`;
         }
       }
-      return html || '<p style="color:var(--ink-3)">正在生成回复...</p>';
+      return html;
     }
 
     function showError(msg) {
@@ -1128,10 +1244,9 @@
       return opt?.name || cfg.currentValue || '';
     }
 
-    // 2. Lightweight send-button-only updater (ZERO DOM rebuild while typing!)
     function updateSendButton() {
       const agy = snapshot?.agy;
-      const isOnline = agy && (agy.status === 'connected' || agy.status === 'busy');
+      const isOnline = gatewayOnline && agy && (agy.status === 'connected' || agy.status === 'busy');
       const busy = agy?.status === 'busy';
       if (busy) {
         els.sendBtn.textContent = '■';
@@ -1199,7 +1314,6 @@
       if (sidebarKey === lastSidebarKey) return;
       lastSidebarKey = sidebarKey;
 
-      // Agents
       els.agentList.innerHTML = '';
       for (const a of snapshot.agents) {
         const card = document.createElement('div');
@@ -1235,7 +1349,6 @@
         els.agentList.appendChild(card);
       }
 
-      // Antigravity-style Projects -> Sessions tree
       els.projectTree.innerHTML = '';
       const projects = agy.projects || [];
       if (projects.length === 0) {
@@ -1298,45 +1411,147 @@
       }
     }
 
+    // 2. Chronological Block Renderers (Thought / Tool / Plan / Text)
+    function createBlockDom(block) {
+      if (block.type === 'thought') {
+        const det = document.createElement('details');
+        det.className = 'thought-block';
+        const sum = document.createElement('summary');
+        const body = document.createElement('div');
+        body.className = 'thought-body';
+        det.appendChild(sum);
+        det.appendChild(body);
+        return { el: det, type: 'thought', sum, body, lastSig: '' };
+      }
+
+      if (block.type === 'tool') {
+        const det = document.createElement('details');
+        det.className = 'tool-card';
+        const sum = document.createElement('summary');
+        const detail = document.createElement('div');
+        detail.className = 'tool-detail';
+        det.appendChild(sum);
+        det.appendChild(detail);
+        return { el: det, type: 'tool', sum, detail, lastSig: '' };
+      }
+
+      if (block.type === 'plan') {
+        const card = document.createElement('div');
+        card.className = 'plan-card';
+        return { el: card, type: 'plan', lastSig: '' };
+      }
+
+      const body = document.createElement('div');
+      body.className = 'msg-body';
+      return { el: body, type: 'text', lastSig: '' };
+    }
+
+    function updateBlockDom(bRef, block, isMsgStreaming) {
+      const sig = JSON.stringify([block, block.type === 'thought' ? isMsgStreaming : false]);
+      if (sig === bRef.lastSig) return false;
+      bRef.lastSig = sig;
+
+      if (block.type === 'thought') {
+        const active = isMsgStreaming && !block.finishedAt;
+        const dur = block.finishedAt ? formatDuration(block.startedAt, block.finishedAt) : '';
+        bRef.sum.innerHTML = active
+          ? `<span class="pulse-dot"></span><span>正在思考...</span><span class="thought-chevron">${CHEVRON_RIGHT_SVG}</span>`
+          : `<span class="thought-chevron">${CHEVRON_RIGHT_SVG}</span><span>思考过程${dur ? ' · ' + dur : ''}</span>`;
+        bRef.body.textContent = block.text || '';
+        return true;
+      }
+
+      if (block.type === 'tool') {
+        const st = block.status || 'pending';
+        const isRunning = st === 'pending' || st === 'in_progress';
+        const iconCls = st === 'completed' ? 'completed' : st === 'failed' ? 'failed' : 'running';
+        const iconSvg = st === 'completed' ? CHECK_ICON_SVG : st === 'failed' ? FAIL_ICON_SVG : SPINNER_SVG;
+        const kindLabel = KIND_LABEL[block.kind] || '工具';
+        const statusLabel = STATUS_LABEL[st] || st;
+        const dur = block.finishedAt ? formatDuration(block.startedAt, block.finishedAt) : '';
+
+        bRef.sum.innerHTML = `
+          <div class="tool-head-left">
+            <span class="tool-icon ${iconCls}">${iconSvg}</span>
+            <span class="tool-kind-tag">${escapeHtml(kindLabel)}</span>
+            <span class="tool-title-text">${escapeHtml(block.title || block.name || '工具调用')}</span>
+          </div>
+          <div class="tool-head-right">
+            <span>${escapeHtml(statusLabel)}${dur ? ' · ' + dur : ''}</span>
+            <span class="tool-chevron">${CHEVRON_DOWN_SVG}</span>
+          </div>
+        `;
+
+        const parts = [];
+        if (block.locations && block.locations.length) {
+          const pills = block.locations.map((loc) => `<span class="tool-loc-pill">${escapeHtml(loc)}</span>`).join('');
+          parts.push(`<div><div class="tool-sublabel">涉及文件</div><div class="tool-loc-list">${pills}</div></div>`);
+        }
+        if (block.inputPreview) {
+          parts.push(`<div><div class="tool-sublabel">输入参数</div><pre class="tool-pre">${escapeHtml(block.inputPreview)}</pre></div>`);
+        }
+        if (block.outputPreview) {
+          parts.push(`<div><div class="tool-sublabel">执行输出</div><pre class="tool-pre">${escapeHtml(block.outputPreview)}</pre></div>`);
+        }
+        if (parts.length === 0) {
+          parts.push(`<div style="color:var(--ink-3)">${isRunning ? '正在执行中，等待输出结果...' : '无详细输出'}</div>`);
+        }
+        bRef.detail.innerHTML = parts.join('');
+        return true;
+      }
+
+      if (block.type === 'plan') {
+        const entries = block.entries || [];
+        const doneCount = entries.filter((e) => e.status === 'completed').length;
+        const rows = entries.map((e) => {
+          const mark = e.status === 'completed' ? '✓' : e.status === 'in_progress' ? '●' : '○';
+          const cls = e.status === 'completed' ? 'done' : '';
+          const color = e.status === 'completed' ? 'var(--ok)' : e.status === 'in_progress' ? 'var(--accent)' : 'var(--ink-3)';
+          return `<div class="plan-item ${cls}"><span style="color:${color};flex-shrink:0">${mark}</span><span>${escapeHtml(e.content)}</span></div>`;
+        }).join('');
+        bRef.el.innerHTML = `
+          <div class="plan-head"><span>执行步骤</span><span>${doneCount} / ${entries.length}</span></div>
+          ${rows}
+        `;
+        return true;
+      }
+
+      bRef.el.innerHTML = renderMarkdown(block.text);
+      return true;
+    }
+
     function createMessageDom(m) {
       const wrap = document.createElement('div');
       wrap.className = `msg ${m.role}`;
       const bubble = document.createElement('div');
       bubble.className = 'msg-bubble';
 
-      const refs = { wrap, bubble, role: m.role, lastSig: '' };
+      const refs = {
+        wrap,
+        bubble,
+        role: m.role,
+        blockMap: new Map(),
+        lastSig: '',
+        latestText: '',
+      };
 
       if (m.role === 'user') {
         refs.textNode = bubble;
       } else {
-        const fold = document.createElement('details');
-        fold.className = 'fold';
-        fold.style.display = 'none';
-        const foldSummary = document.createElement('summary');
-        const foldPre = document.createElement('pre');
-        fold.appendChild(foldSummary);
-        fold.appendChild(foldPre);
-
-        const toolsWrap = document.createElement('div');
-        toolsWrap.className = 'tool-list';
-        toolsWrap.style.display = 'none';
-
-        const body = document.createElement('div');
-        body.className = 'msg-body';
-
+        const blocksWrap = document.createElement('div');
+        blocksWrap.style.cssText = 'display:flex;flex-direction:column;gap:10px';
+        const placeholder = document.createElement('div');
+        placeholder.style.cssText = 'color:var(--ink-3);font-size:13.5px;display:none';
+        placeholder.textContent = '正在连接思维流...';
         const errEl = document.createElement('div');
-        errEl.style.cssText = 'margin-top:8px;font-size:12px;color:var(--danger);display:none';
+        errEl.style.cssText = 'font-size:12px;color:var(--danger);display:none';
 
-        bubble.appendChild(fold);
-        bubble.appendChild(toolsWrap);
-        bubble.appendChild(body);
+        bubble.appendChild(blocksWrap);
+        bubble.appendChild(placeholder);
         bubble.appendChild(errEl);
 
-        refs.fold = fold;
-        refs.foldSummary = foldSummary;
-        refs.foldPre = foldPre;
-        refs.toolsWrap = toolsWrap;
-        refs.body = body;
+        refs.blocksWrap = blocksWrap;
+        refs.placeholder = placeholder;
         refs.errEl = errEl;
       }
 
@@ -1374,44 +1589,52 @@
     }
 
     function updateMessageDom(refs, m) {
-      const sig = JSON.stringify([m.text, m.thoughts, m.tools, m.error, m.streaming]);
-      if (sig === refs.lastSig) return false;
-      refs.lastSig = sig;
-      refs.latestText = m.text || '';
-
       if (m.role === 'user') {
+        if (refs.lastSig === m.text) return false;
+        refs.lastSig = m.text;
+        refs.latestText = m.text || '';
         refs.textNode.textContent = m.text || '';
-      } else {
-        if (m.thoughts) {
-          refs.fold.style.display = '';
-          refs.foldSummary.textContent = `思考过程 (${m.thoughts.length} 字)`;
-          refs.foldPre.textContent = m.thoughts;
-        } else {
-          refs.fold.style.display = 'none';
-        }
+        return true;
+      }
 
-        if (m.tools && m.tools.length) {
-          refs.toolsWrap.style.display = '';
-          refs.toolsWrap.innerHTML = m.tools
-            .map((t) => `<div class="tool-pill"><span>${escapeHtml(t.title)}</span><span>${escapeHtml(t.status)}</span></div>`)
-            .join('');
-        } else {
-          refs.toolsWrap.style.display = 'none';
-        }
+      refs.latestText = m.text || '';
+      const blocks = Array.isArray(m.blocks) && m.blocks.length > 0
+        ? m.blocks
+        : (m.text ? [{ id: 'legacy-' + m.id, type: 'text', text: m.text }] : []);
 
-        refs.body.innerHTML = renderMarkdown(m.text);
-
-        if (m.error) {
-          refs.errEl.style.display = '';
-          refs.errEl.textContent = '错误: ' + m.error;
-        } else {
-          refs.errEl.style.display = 'none';
+      let changed = false;
+      const incoming = new Set(blocks.map((b) => b.id));
+      for (const [bid, bRef] of refs.blockMap.entries()) {
+        if (!incoming.has(bid)) {
+          bRef.el.remove();
+          refs.blockMap.delete(bid);
+          changed = true;
         }
       }
-      return true;
+
+      for (const b of blocks) {
+        let bRef = refs.blockMap.get(b.id);
+        if (!bRef) {
+          bRef = createBlockDom(b);
+          refs.blockMap.set(b.id, bRef);
+          refs.blocksWrap.appendChild(bRef.el);
+          changed = true;
+        }
+        if (updateBlockDom(bRef, b, Boolean(m.streaming))) {
+          changed = true;
+        }
+      }
+
+      refs.placeholder.style.display = blocks.length === 0 && m.streaming ? '' : 'none';
+      if (m.error) {
+        refs.errEl.style.display = '';
+        refs.errEl.textContent = '错误: ' + m.error;
+      } else {
+        refs.errEl.style.display = 'none';
+      }
+      return changed;
     }
 
-    // 3. Incremental message rendering (preserves scroll & expanded folds!)
     function renderMessages(agy, isOnline) {
       const list = agy.messages || [];
       const atBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 95;
@@ -1504,30 +1727,33 @@
       const isOnline = agy.status === 'connected' || agy.status === 'busy';
       const busy = agy.status === 'busy';
 
-      els.statusDot.className = 'dot ' + (agy.status || '');
-      els.statusText.textContent = isOnline ? (busy ? '生成中' : '已连接') : (agy.status === 'connecting' ? '连接中...' : '连接 agy');
-      els.quickConnectBtn.disabled = agy.status === 'connecting';
-
       els.chatTitle.textContent = isOnline ? (agy.sessionTitle || '新对话') : 'Agy Desk';
-      els.newSessionBtn.disabled = !isOnline || busy;
-      els.inlineNewBtn.disabled = !isOnline || busy;
+      els.inlineNewBtn.disabled = !gatewayOnline || !isOnline || busy;
 
-      if (agy.account && agy.account.email) {
-        els.avatarBtn.style.display = 'inline-flex';
-        els.avatarBtn.textContent = agy.account.initial || 'A';
-        els.accountName.textContent = agy.account.name || agy.account.email;
-        els.accountEmail.textContent = agy.account.email;
-        const tags = [];
-        if (agy.tier?.name) tags.push(`<span class="badge ok">${escapeHtml(agy.tier.name)}</span>`);
-        tags.push('<span class="badge">独立库 agy-desk</span>');
-        els.accountTags.innerHTML = tags.join('');
+      // Clean top-right Pro pill only
+      if (!gatewayOnline) {
+        els.tierBtn.textContent = '离线';
+        els.tierBtn.className = 'pro-pill offline';
       } else {
-        els.avatarBtn.style.display = 'none';
+        els.tierBtn.textContent = shortTierLabel(agy.tier?.name);
+        els.tierBtn.className = 'pro-pill';
       }
 
-      showError(agy.error || '');
+      els.accountName.textContent = agy.account?.name || 'Antigravity';
+      els.accountEmail.textContent = agy.account?.email || '未检测到本地登录邮箱';
+      const tags = [];
+      if (agy.tier?.name) tags.push(`<span class="badge ok">${escapeHtml(agy.tier.name)}</span>`);
+      tags.push(`<span class="badge">${gatewayOnline ? (isOnline ? 'agy 在线' : 'agy 未连接') : '网关离线'}</span>`);
+      tags.push('<span class="badge">独立库 agy-desk</span>');
+      els.accountTags.innerHTML = tags.join('');
 
-      els.modelTrigger.disabled = !isOnline || !(agy.configOptions && agy.configOptions.length);
+      if (!gatewayOnline) {
+        showError('与电脑端连接已断开，正在尝试重新连接...');
+      } else {
+        showError(agy.error || '');
+      }
+
+      els.modelTrigger.disabled = !gatewayOnline || !isOnline || !(agy.configOptions && agy.configOptions.length);
       if (isOnline && agy.configOptions && agy.configOptions.length) {
         els.modelLabel.textContent = getConfigValueLabel(agy.configOptions, 'model') || 'Antigravity';
         const thought = getConfigValueLabel(agy.configOptions, 'thought_level');
@@ -1582,17 +1808,9 @@
       }
     }
 
-    els.quickConnectBtn.onclick = () => {
-      const st = snapshot?.agy?.status;
-      if (st === 'connected' || st === 'busy') doDisconnect();
-      else doConnect();
-    };
-
-    const handleNewSession = () => {
+    els.inlineNewBtn.onclick = () => {
       api('/api/session/new', {}).catch((e) => showError(e.message));
     };
-    els.newSessionBtn.onclick = handleNewSession;
-    els.inlineNewBtn.onclick = handleNewSession;
 
     els.applyCwdBtn.onclick = async () => {
       const cwd = els.cwdInput.value.trim();
@@ -1613,7 +1831,6 @@
         if (!els.sendBtn.disabled) doSend();
       }
     });
-    // Zero full-DOM re-render while typing!
     els.promptInput.addEventListener('input', () => {
       els.promptInput.style.height = 'auto';
       els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 120) + 'px';
@@ -1637,31 +1854,32 @@
           return;
         }
         els.authOverlay.classList.remove('show');
-        connectWs();
+        checkOnlineAndSync(true);
       } catch (e) {
         els.authErr.textContent = e.message;
         els.authErr.style.display = 'block';
       }
     };
 
-    async function connectWs() {
-      try {
-        const res = await api('/api/state');
-        snapshot = res.snapshot;
-        render();
-      } catch {
+    // 3. OnShow / Foreground online check + auto-reconnect
+    function openWs() {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
         return;
       }
-
       if (ws) {
         try { ws.close(); } catch {}
       }
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onopen = () => {
+        gatewayOnline = true;
+        if (snapshot) render();
+      };
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
           if (msg.snapshot) {
+            gatewayOnline = true;
             snapshot = msg.snapshot;
             render();
           }
@@ -1672,12 +1890,67 @@
           els.authOverlay.classList.add('show');
           return;
         }
+        ws = null;
         clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(connectWs, 2000);
+        reconnectTimer = setTimeout(() => checkOnlineAndSync(true), 2000);
+      };
+      ws.onerror = () => {
+        try { ws?.close(); } catch {}
       };
     }
 
-    connectWs();
+    async function checkOnlineAndSync(forceReconnect = false) {
+      if (checkingOnline) return;
+      checkingOnline = true;
+      try {
+        const res = await api('/api/state');
+        gatewayOnline = true;
+        snapshot = res.snapshot;
+        render();
+        if (forceReconnect || !ws || ws.readyState !== WebSocket.OPEN) {
+          openWs();
+        }
+      } catch (err) {
+        if (err && err.message === '未认证') return;
+        gatewayOnline = false;
+        if (snapshot) {
+          render();
+        } else {
+          els.tierBtn.textContent = '离线';
+          els.tierBtn.className = 'pro-pill offline';
+          showError('无法连接到电脑端 Agy Desk 网关，正在重试...');
+        }
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => checkOnlineAndSync(true), 2500);
+      } finally {
+        checkingOnline = false;
+      }
+    }
+
+    // Trigger immediate online check whenever page returns to foreground (onshow)
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        syncViewport();
+        checkOnlineAndSync(false);
+      }
+    });
+    window.addEventListener('pageshow', () => {
+      syncViewport();
+      checkOnlineAndSync(false);
+    });
+    window.addEventListener('focus', () => {
+      checkOnlineAndSync(false);
+    });
+    window.addEventListener('online', () => {
+      checkOnlineAndSync(true);
+    });
+    window.addEventListener('offline', () => {
+      gatewayOnline = false;
+      if (snapshot) render();
+      else showError('手机网络已断开');
+    });
+
+    checkOnlineAndSync(true);
   </script>
 </body>
 </html>

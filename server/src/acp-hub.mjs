@@ -30,6 +30,42 @@ function pathKey(p) {
   return process.platform === 'win32' ? n.toLowerCase() : n;
 }
 
+function formatPreview(val, maxLen = 4000) {
+  if (val === undefined || val === null) return '';
+  let str = '';
+  if (typeof val === 'string') {
+    str = val;
+  } else {
+    try {
+      str = JSON.stringify(val, null, 2);
+    } catch {
+      str = String(val);
+    }
+  }
+  str = str.trim();
+  if (!str) return '';
+  return str.length > maxLen ? `${str.slice(0, maxLen)}\n...（已截断，共 ${str.length} 字符）` : str;
+}
+
+function extractToolContentPreview(contentList, maxLen = 4000) {
+  if (!Array.isArray(contentList) || contentList.length === 0) return '';
+  const chunks = [];
+  for (const item of contentList) {
+    if (!item) continue;
+    if (item.type === 'content' && item.content?.type === 'text' && item.content.text) {
+      chunks.push(item.content.text);
+    } else if (item.type === 'diff') {
+      const header = item.path ? `[diff] ${item.path}` : '[diff]';
+      const oldT = item.oldText ? `- ${String(item.oldText).slice(0, 400)}` : '';
+      const newT = item.newText ? `+ ${String(item.newText).slice(0, 800)}` : '';
+      chunks.push([header, oldT, newT].filter(Boolean).join('\n'));
+    } else if (item.type === 'text' && item.text) {
+      chunks.push(item.text);
+    }
+  }
+  return formatPreview(chunks.join('\n\n'), maxLen);
+}
+
 function folderLabel(p) {
   const n = normalizeWinPath(p);
   const base = path.basename(n);
@@ -433,16 +469,14 @@ export class AgyAcpHub extends EventEmitter {
       id: crypto.randomUUID(),
       role: 'user',
       text: clean,
-      thoughts: '',
-      tools: [],
+      blocks: [],
       createdAt: Date.now(),
     };
     const assistantMsg = {
       id: crypto.randomUUID(),
       role: 'assistant',
       text: '',
-      thoughts: '',
-      tools: [],
+      blocks: [],
       streaming: true,
       stopReason: null,
       createdAt: Date.now(),
@@ -460,6 +494,7 @@ export class AgyAcpHub extends EventEmitter {
         prompt: [{ type: 'text', text: clean }],
       });
 
+      this.finalizeOpenThoughts(assistantMsg);
       assistantMsg.streaming = false;
       assistantMsg.stopReason = res?.stopReason || 'end_turn';
       this.activeAssistantMsgId = null;
@@ -468,6 +503,7 @@ export class AgyAcpHub extends EventEmitter {
       this.emitChange('prompt_finished');
       return { ok: true, stopReason: assistantMsg.stopReason };
     } catch (err) {
+      this.finalizeOpenThoughts(assistantMsg);
       assistantMsg.streaming = false;
       assistantMsg.error = err.message;
       this.activeAssistantMsgId = null;
@@ -493,6 +529,16 @@ export class AgyAcpHub extends EventEmitter {
     this.emitChange('cancelled');
   }
 
+  finalizeOpenThoughts(msg) {
+    if (!msg?.blocks) return;
+    const now = Date.now();
+    for (const b of msg.blocks) {
+      if (b.type === 'thought' && !b.finishedAt) {
+        b.finishedAt = now;
+      }
+    }
+  }
+
   getActiveAssistantMessage() {
     if (this.activeAssistantMsgId) {
       const found = this.messages.find((m) => m.id === this.activeAssistantMsgId);
@@ -502,8 +548,7 @@ export class AgyAcpHub extends EventEmitter {
       id: crypto.randomUUID(),
       role: 'assistant',
       text: '',
-      thoughts: '',
-      tools: [],
+      blocks: [],
       streaming: this.status === 'busy',
       stopReason: null,
       createdAt: Date.now(),
@@ -549,8 +594,7 @@ export class AgyAcpHub extends EventEmitter {
             id: crypto.randomUUID(),
             role: 'user',
             text,
-            thoughts: '',
-            tools: [],
+            blocks: [],
             replayed: true,
             createdAt: Date.now(),
           });
@@ -565,7 +609,18 @@ export class AgyAcpHub extends EventEmitter {
       const text = update.content?.type === 'text' ? update.content.text : '';
       if (text) {
         const msg = this.getActiveAssistantMessage();
+        this.finalizeOpenThoughts(msg);
         msg.text += text;
+        const lastBlock = msg.blocks[msg.blocks.length - 1];
+        if (lastBlock && lastBlock.type === 'text') {
+          lastBlock.text += text;
+        } else {
+          msg.blocks.push({
+            id: crypto.randomUUID(),
+            type: 'text',
+            text,
+          });
+        }
         this.emitChange('update');
       }
       return;
@@ -575,28 +630,83 @@ export class AgyAcpHub extends EventEmitter {
       const text = update.content?.type === 'text' ? update.content.text : '';
       if (text) {
         const msg = this.getActiveAssistantMessage();
-        msg.thoughts += text;
+        const lastBlock = msg.blocks[msg.blocks.length - 1];
+        if (lastBlock && lastBlock.type === 'thought') {
+          lastBlock.text += text;
+        } else {
+          msg.blocks.push({
+            id: crypto.randomUUID(),
+            type: 'thought',
+            text,
+            startedAt: Date.now(),
+            finishedAt: null,
+          });
+        }
         this.emitChange('update');
       }
       return;
     }
 
+    if (kind === 'plan' && Array.isArray(update.entries)) {
+      const msg = this.getActiveAssistantMessage();
+      let planBlock = msg.blocks.find((b) => b.type === 'plan');
+      const entries = update.entries.map((e) => ({
+        content: e.content || '',
+        status: e.status || 'pending',
+      }));
+      if (!planBlock) {
+        planBlock = { id: 'plan-' + msg.id, type: 'plan', entries };
+        msg.blocks.push(planBlock);
+      } else {
+        planBlock.entries = entries;
+      }
+      this.emitChange('update');
+      return;
+    }
+
     if (kind === 'tool_call' || kind === 'tool_call_update') {
       const msg = this.getActiveAssistantMessage();
+      this.finalizeOpenThoughts(msg);
       const toolId = update.toolCallId || crypto.randomUUID();
-      let tool = msg.tools.find((t) => t.id === toolId);
-      if (!tool) {
-        tool = {
+      let block = msg.blocks.find((b) => b.type === 'tool' && b.id === toolId);
+      if (!block) {
+        block = {
           id: toolId,
-          title: update.title || '工具调用',
+          type: 'tool',
+          title: update.title || update.name || '工具调用',
+          name: update.name || '',
           kind: update.kind || 'other',
           status: update.status || 'pending',
+          locations: [],
+          inputPreview: '',
+          outputPreview: '',
+          startedAt: Date.now(),
+          finishedAt: null,
         };
-        msg.tools.push(tool);
-      } else {
-        if (update.title) tool.title = update.title;
-        if (update.kind) tool.kind = update.kind;
-        if (update.status) tool.status = update.status;
+        msg.blocks.push(block);
+      }
+      if (update.title) block.title = update.title;
+      if (update.name) block.name = update.name;
+      if (update.kind) block.kind = update.kind;
+      if (update.status) {
+        block.status = update.status;
+        if ((update.status === 'completed' || update.status === 'failed') && !block.finishedAt) {
+          block.finishedAt = Date.now();
+        }
+      }
+      if (Array.isArray(update.locations)) {
+        block.locations = update.locations
+          .map((loc) => (loc?.path ? `${loc.path}${loc.line ? ':' + loc.line : ''}` : ''))
+          .filter(Boolean);
+      }
+      if (update.rawInput !== undefined && update.rawInput !== null) {
+        block.inputPreview = formatPreview(update.rawInput, 3000);
+      }
+      const contentPrev = extractToolContentPreview(update.content, 4000);
+      if (contentPrev) {
+        block.outputPreview = contentPrev;
+      } else if (update.rawOutput !== undefined && update.rawOutput !== null) {
+        block.outputPreview = formatPreview(update.rawOutput, 4000);
       }
       this.emitChange('update');
     }
