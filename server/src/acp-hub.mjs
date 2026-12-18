@@ -170,6 +170,26 @@ export class AgyAcpHub extends EventEmitter {
     return groups;
   }
 
+  readAccountProfile() {
+    try {
+      const tokenPath = path.join(this.isolatedDataPath, 'antigravity-oauth-token');
+      const fallbackPath = path.join(this.geminiRoot, 'antigravity-cli', 'antigravity-oauth-token');
+      const filePath = fs.existsSync(tokenPath) ? tokenPath : fallbackPath;
+      if (!fs.existsSync(filePath)) return null;
+      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const email = typeof parsed.id_token_email === 'string' ? parsed.id_token_email.trim() : '';
+      if (!email) return null;
+      const name = email.split('@')[0] || email;
+      return {
+        email,
+        name,
+        initial: name.slice(0, 1).toUpperCase(),
+      };
+    } catch {
+      return null;
+    }
+  }
+
   snapshot() {
     const activeKey = pathKey(this.cwd);
     const activeSessions = this.sessions.filter((s) => pathKey(s.cwd) === activeKey);
@@ -177,6 +197,7 @@ export class AgyAcpHub extends EventEmitter {
       status: this.status,
       error: this.error,
       agentInfo: this.agentInfo,
+      account: this.readAccountProfile(),
       tier: this.tier,
       appDataDir: this.isolatedDataPath,
       sessionId: this.sessionId,

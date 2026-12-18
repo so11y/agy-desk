@@ -57,6 +57,7 @@ interface Snapshot {
     status: "disconnected" | "connecting" | "connected" | "busy" | "error";
     error: string | null;
     agentInfo: { name: string; version?: string } | null;
+    account: { email: string; name: string; initial: string } | null;
     tier: { name?: string; id?: string } | null;
     sessionId: string | null;
     sessionTitle: string;
@@ -341,9 +342,13 @@ function App() {
           <Text class="text-base font-semibold text-[#1F2329]">Agy Desk</Text>
           <Text class="text-xs text-[#8C94A3]">
             {serverOnline()
-              ? agyState()?.tier?.name
-                ? `网关 :3188 · ${agyState()?.tier?.name}`
-                : "网关 :3188 运行中"
+              ? [
+                  "网关 :3188",
+                  agyState()?.account?.email,
+                  agyState()?.tier?.name,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")
               : "等待本地网关启动..."}
           </Text>
         </View>
