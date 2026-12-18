@@ -463,155 +463,112 @@
     }
     .msg-body pre code { background: transparent; padding: 0; }
 
-    /* Antigravity-style Thinking Block */
-    details.thought-block {
-      margin: 0;
+    /* Antigravity-style Minimalist Borderless Step Rows (Thought / Tool / Working) */
+    @keyframes shimmer {
+      0% { background-position: 100% 0; }
+      100% { background-position: -100% 0; }
     }
-    details.thought-block summary {
+    .shimmer-text {
+      background: linear-gradient(90deg, #6b7280 0%, #6b7280 35%, #c4c9d4 50%, #6b7280 65%, #6b7280 100%);
+      background-size: 240% 100%;
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+      animation: shimmer 1.9s linear infinite;
+    }
+
+    details.thought-block,
+    details.tool-card {
+      margin: 0;
+      background: transparent;
+      border: none;
+      border-radius: 0;
+    }
+    details.thought-block summary,
+    details.tool-card summary {
       list-style: none;
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
+      max-width: 100%;
       cursor: pointer;
       user-select: none;
-      font-size: 13px;
-      font-weight: 500;
-      color: var(--ink-3);
-      padding: 2px 6px 2px 0;
+      font-size: 13.5px;
+      font-weight: 400;
+      line-height: 1.5;
+      color: #6b7280;
+      padding: 2px 4px 2px 0;
       border-radius: 6px;
+      transition: color 0.12s ease;
     }
-    details.thought-block summary::-webkit-details-marker { display: none; }
-    details.thought-block summary:hover { color: var(--ink-2); }
-    .thought-chevron {
+    details.thought-block summary::-webkit-details-marker,
+    details.tool-card summary::-webkit-details-marker { display: none; }
+    details.thought-block summary:hover,
+    details.tool-card summary:hover { color: #374151; }
+    details.tool-card.failed summary { color: var(--danger); }
+
+    .step-label {
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .step-chevron {
+      color: #9ca3af;
       transition: transform 0.15s ease;
       display: inline-flex;
+      align-items: center;
+      flex-shrink: 0;
     }
-    details.thought-block[open] .thought-chevron {
+    details.thought-block[open] .step-chevron,
+    details.tool-card[open] .step-chevron {
       transform: rotate(90deg);
     }
-    .pulse-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--accent);
-      animation: pulse 1.2s ease-in-out infinite;
-    }
-    @keyframes pulse {
-      0%, 100% { opacity: 0.35; transform: scale(0.85); }
-      50% { opacity: 1; transform: scale(1.1); }
-    }
+
     .thought-body {
-      margin: 6px 0 2px 4px;
+      margin: 6px 0 4px 3px;
       padding: 2px 0 2px 12px;
-      border-left: 2px solid var(--border);
+      border-left: 2px solid #e8eaed;
       font-size: 13px;
       line-height: 1.6;
-      color: var(--ink-2);
+      color: #6b7280;
       white-space: pre-wrap;
       word-break: break-word;
     }
 
-    /* Antigravity-style Collapsible Tool Card */
-    details.tool-card {
-      background: var(--sidebar);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      overflow: hidden;
-    }
-    details.tool-card summary {
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 8px 11px;
-      cursor: pointer;
-      user-select: none;
-      font-size: 13px;
-    }
-    details.tool-card summary::-webkit-details-marker { display: none; }
-    details.tool-card summary:hover { background: #f1f3f7; }
-
-    .tool-head-left {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      min-width: 0;
-      flex: 1;
-    }
-    .tool-icon {
-      width: 16px;
-      height: 16px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-    .tool-icon.running { color: var(--accent); }
-    .tool-icon.completed { color: var(--ok); }
-    .tool-icon.failed { color: var(--danger); }
-    .spin { animation: spin 0.9s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    .tool-kind-tag {
-      font-size: 11px;
-      color: var(--ink-2);
-      background: var(--bg);
-      border: 1px solid var(--border);
-      padding: 1px 6px;
-      border-radius: 6px;
-      flex-shrink: 0;
-    }
-    .tool-title-text {
-      font-family: var(--mono);
-      font-size: 12.5px;
-      color: var(--ink);
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      min-width: 0;
-    }
-    .tool-head-right {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11.5px;
-      color: var(--ink-3);
-      flex-shrink: 0;
-    }
-    .tool-chevron {
-      transition: transform 0.15s ease;
-      display: inline-flex;
-    }
-    details.tool-card[open] .tool-chevron {
-      transform: rotate(180deg);
-    }
-
     .tool-detail {
-      border-top: 1px solid var(--border);
-      background: var(--bg);
-      padding: 10px 12px;
+      margin: 6px 0 6px 3px;
+      padding: 4px 0 4px 12px;
+      border-left: 2px solid #e8eaed;
       display: flex;
       flex-direction: column;
       gap: 8px;
       font-size: 12px;
     }
+    .tool-meta-line {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .tool-meta-line.failed { color: var(--danger); }
     .tool-sublabel {
       font-size: 11px;
-      font-weight: 600;
+      font-weight: 500;
       color: var(--ink-3);
       margin-bottom: 3px;
     }
     .tool-pre {
       margin: 0;
       padding: 8px 10px;
-      background: #f6f8fa;
-      border: 1px solid var(--border);
+      background: #f8f9fb;
+      border: 1px solid #eceef2;
       border-radius: 8px;
       font-family: var(--mono);
       font-size: 11.5px;
       line-height: 1.45;
-      color: var(--ink);
+      color: var(--ink-2);
       white-space: pre-wrap;
       word-break: break-all;
       max-height: 220px;
@@ -632,15 +589,24 @@
       word-break: break-all;
     }
 
-    /* Plan Checklist Card */
+    .working-line {
+      font-size: 13.5px;
+      line-height: 1.5;
+      font-weight: 400;
+      padding: 2px 0;
+      color: #6b7280;
+      user-select: none;
+    }
+
+    /* Plan Checklist (Lighter) */
     .plan-card {
-      background: var(--sidebar);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 10px 12px;
+      background: #fafafa;
+      border: 1px solid #eceef2;
+      border-radius: 10px;
+      padding: 9px 12px;
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
     .plan-head {
       display: flex;
@@ -1655,6 +1621,32 @@
       return { el: body, type: 'text', lastSig: '' };
     }
 
+    function formatToolStepText(block, isRunning) {
+      const raw = String(block.title || block.name || '工具调用').trim();
+      const hasLeadingVerb = /^(Ran|Running|Read|Reading|Edit|Edited|Editing|Search|Searched|Searching|View|Viewed|Check|Checked|List|Listed|Delete|Deleted|Move|Moved|Fetch|Fetched|已|正在)/i.test(raw);
+      if (hasLeadingVerb) return raw;
+      const runningPrefix = {
+        execute: '正在执行 ',
+        read: '正在读取 ',
+        edit: '正在编辑 ',
+        delete: '正在删除 ',
+        move: '正在移动 ',
+        search: '正在搜索 ',
+        fetch: '正在访问 ',
+      };
+      const donePrefix = {
+        execute: '已执行 ',
+        read: '已读取 ',
+        edit: '已编辑 ',
+        delete: '已删除 ',
+        move: '已移动 ',
+        search: '已搜索 ',
+        fetch: '已访问 ',
+      };
+      const prefix = (isRunning ? runningPrefix[block.kind] : donePrefix[block.kind]) || '';
+      return prefix + raw;
+    }
+
     function updateBlockDom(bRef, block, isMsgStreaming) {
       const sig = JSON.stringify([block, block.type === 'thought' ? isMsgStreaming : false]);
       if (sig === bRef.lastSig) return false;
@@ -1664,8 +1656,8 @@
         const active = isMsgStreaming && !block.finishedAt;
         const dur = block.finishedAt ? formatDuration(block.startedAt, block.finishedAt) : '';
         bRef.sum.innerHTML = active
-          ? `<span class="pulse-dot"></span><span>正在思考...</span><span class="thought-chevron">${CHEVRON_RIGHT_SVG}</span>`
-          : `<span class="thought-chevron">${CHEVRON_RIGHT_SVG}</span><span>思考过程${dur ? ' · ' + dur : ''}</span>`;
+          ? `<span class="step-label shimmer-text">Thinking</span><span class="step-chevron">${CHEVRON_RIGHT_SVG}</span>`
+          : `<span class="step-label">已思考${dur ? ' ' + dur : ''}</span><span class="step-chevron">${CHEVRON_RIGHT_SVG}</span>`;
         bRef.body.textContent = block.text || '';
         return true;
       }
@@ -1673,25 +1665,17 @@
       if (block.type === 'tool') {
         const st = block.status || 'pending';
         const isRunning = st === 'pending' || st === 'in_progress';
-        const iconCls = st === 'completed' ? 'completed' : st === 'failed' ? 'failed' : 'running';
-        const iconSvg = st === 'completed' ? CHECK_ICON_SVG : st === 'failed' ? FAIL_ICON_SVG : SPINNER_SVG;
+        const isFailed = st === 'failed';
         const kindLabel = KIND_LABEL[block.kind] || '工具';
         const statusLabel = STATUS_LABEL[st] || st;
         const dur = block.finishedAt ? formatDuration(block.startedAt, block.finishedAt) : '';
+        const stepText = formatToolStepText(block, isRunning) + (isFailed ? '（失败）' : '');
 
-        bRef.sum.innerHTML = `
-          <div class="tool-head-left">
-            <span class="tool-icon ${iconCls}">${iconSvg}</span>
-            <span class="tool-kind-tag">${escapeHtml(kindLabel)}</span>
-            <span class="tool-title-text">${escapeHtml(block.title || block.name || '工具调用')}</span>
-          </div>
-          <div class="tool-head-right">
-            <span>${escapeHtml(statusLabel)}${dur ? ' · ' + dur : ''}</span>
-            <span class="tool-chevron">${CHEVRON_DOWN_SVG}</span>
-          </div>
-        `;
+        bRef.el.className = isFailed ? 'tool-card failed' : 'tool-card';
+        bRef.sum.innerHTML = `<span class="step-label${isRunning ? ' shimmer-text' : ''}">${escapeHtml(stepText)}</span><span class="step-chevron">${CHEVRON_RIGHT_SVG}</span>`;
 
         const parts = [];
+        parts.push(`<div class="tool-meta-line${isFailed ? ' failed' : ''}"><span>${escapeHtml(kindLabel)} · ${escapeHtml(statusLabel)}${dur ? ' · ' + dur : ''}</span></div>`);
         if (block.locations && block.locations.length) {
           const pills = block.locations.map((loc) => `<span class="tool-loc-pill">${escapeHtml(loc)}</span>`).join('');
           parts.push(`<div><div class="tool-sublabel">涉及文件</div><div class="tool-loc-list">${pills}</div></div>`);
@@ -1702,8 +1686,8 @@
         if (block.outputPreview) {
           parts.push(`<div><div class="tool-sublabel">执行输出</div><pre class="tool-pre">${escapeHtml(block.outputPreview)}</pre></div>`);
         }
-        if (parts.length === 0) {
-          parts.push(`<div style="color:var(--ink-3)">${isRunning ? '正在执行中，等待输出结果...' : '无详细输出'}</div>`);
+        if (!block.locations?.length && !block.inputPreview && !block.outputPreview) {
+          parts.push(`<div style="color:var(--ink-3)">${isRunning ? '正在执行中...' : '无详细输出'}</div>`);
         }
         bRef.detail.innerHTML = parts.join('');
         return true;
@@ -1748,10 +1732,11 @@
         refs.textNode = bubble;
       } else {
         const blocksWrap = document.createElement('div');
-        blocksWrap.style.cssText = 'display:flex;flex-direction:column;gap:10px';
+        blocksWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
         const placeholder = document.createElement('div');
-        placeholder.style.cssText = 'color:var(--ink-3);font-size:13.5px;display:none';
-        placeholder.textContent = '正在连接思维流...';
+        placeholder.className = 'working-line';
+        placeholder.style.display = 'none';
+        placeholder.innerHTML = '<span class="shimmer-text">Working</span>';
         const errEl = document.createElement('div');
         errEl.style.cssText = 'font-size:12px;color:var(--danger);display:none';
 
@@ -1768,6 +1753,7 @@
 
       const meta = document.createElement('div');
       meta.className = 'msg-meta';
+      refs.meta = meta;
       const copyBtn = document.createElement('button');
       copyBtn.className = 'mini-action';
       copyBtn.title = '复制';
@@ -1842,10 +1828,13 @@
         }
       }
 
-      const terminal = JSON.stringify([m.streaming, m.error, m.truncated]);
+      const lastBlock = blocks[blocks.length - 1];
+      const showWorking = Boolean(m.streaming && (!lastBlock || lastBlock.type !== 'text'));
+      const terminal = JSON.stringify([m.streaming, showWorking, m.error, m.truncated]);
       if (terminal !== refs.lastSig) changed = true;
       refs.lastSig = terminal;
-      refs.placeholder.style.display = blocks.length === 0 && m.streaming ? '' : 'none';
+      refs.placeholder.style.display = showWorking ? '' : 'none';
+      if (refs.meta) refs.meta.style.display = m.streaming ? 'none' : '';
       if (m.error || m.truncated) {
         refs.errEl.style.display = '';
         refs.errEl.textContent = m.error ? '错误: ' + m.error : '内容过长，预览已截断';
