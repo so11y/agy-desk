@@ -31,20 +31,6 @@ interface AgentItem {
   disabledReason: string | null;
 }
 
-interface ConfigOptionValue {
-  value: string;
-  name: string;
-  description?: string;
-}
-
-interface ConfigOption {
-  id: string;
-  name: string;
-  category?: string;
-  currentValue: string;
-  options: ConfigOptionValue[];
-}
-
 interface PermissionItem {
   id: string;
   title: string;
@@ -67,7 +53,6 @@ interface Snapshot {
     sessionId: string | null;
     sessionTitle: string;
     cwd: string;
-    configOptions: ConfigOption[];
     pendingPermissions: PermissionItem[];
   };
   tunnel: {
@@ -93,13 +78,6 @@ function statusLabel(status: string): string {
   if (status === "busy") return "远程执行中";
   if (status === "error") return "连接异常";
   return "未连接";
-}
-
-function configTitle(id: string, fallback: string): string {
-  if (id === "model") return "默认模型";
-  if (id === "thought_level") return "思考强度";
-  if (id === "mode") return "执行模式";
-  return fallback || id;
 }
 
 function App() {
@@ -228,7 +206,6 @@ function App() {
   );
   const agyState = computed(() => snapshot()?.agy ?? null);
   const tunnelState = computed(() => snapshot()?.tunnel ?? null);
-  const configOptions = computed(() => agyState()?.configOptions ?? []);
 
   const isAgyConnected = computed(() => {
     const s = agyState()?.status;
@@ -270,15 +247,6 @@ function App() {
       flash(err instanceof Error ? err.message : String(err));
     } finally {
       connecting.set(false);
-    }
-  };
-
-  const onSetConfig = async (configId: string, value: string) => {
-    try {
-      await api("/api/session/config", { configId, value });
-      flash("已同步配置到远程会话");
-    } catch (err) {
-      flash(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -503,45 +471,6 @@ function App() {
                 </Text>
               </Button>
             </View>
-
-            {/* Quick Model / Thinking / Mode Settings (Synced with Phone) */}
-            {isAgyConnected() && configOptions().length > 0 ? (
-              <View class="rounded-2xl bg-white border border-[#E6E8EE] p-4 flex-col gap-3">
-                <Text class="text-xs font-semibold text-[#8C94A3]">
-                  3. 当前模型与模式（与手机端实时同步）
-                </Text>
-                {configOptions().map((cfg) => (
-                  <View class="flex-col gap-1.5">
-                    <Text class="text-xs text-[#5C6472]">
-                      {configTitle(cfg.id, cfg.name)}
-                    </Text>
-                    <View class="flex-row flex-wrap gap-1.5">
-                      {cfg.options.map((opt) => (
-                        <Button
-                          disabled={!serverOnline() || isAgyBusy() || connecting()}
-                          onPress={() => onSetConfig(cfg.id, opt.value)}
-                          class={
-                            opt.value === cfg.currentValue
-                              ? "rounded-full bg-[#EFF6FF] border border-[#93C5FD] px-2.5 py-1"
-                              : "rounded-full bg-[#F8F9FB] border border-[#E6E8EE] px-2.5 py-1"
-                          }
-                        >
-                          <Text
-                            class={
-                              opt.value === cfg.currentValue
-                                ? "text-xs font-semibold text-[#2563EB]"
-                                : "text-xs text-[#5C6472]"
-                            }
-                          >
-                            {opt.name || opt.value}
-                          </Text>
-                        </Button>
-                      ))}
-                    </View>
-                  </View>
-                ))}
-              </View>
-            ) : null}
 
             {/* Pending Tool Approval Alert (only visible when needed) */}
             {(agyState()?.pendingPermissions ?? []).length > 0 ? (

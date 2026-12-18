@@ -83,6 +83,19 @@ function normalizeOptions(options = []) {
   }));
 }
 
+export function pickAutoAllowOption(options) {
+  if (!Array.isArray(options) || options.length === 0) return null;
+  const isReject = (o) =>
+    /reject|deny|cancel/i.test(String(o?.kind || '')) ||
+    /reject|deny/i.test(String(o?.optionId || ''));
+  const safe = options.filter((o) => typeof o?.optionId === 'string' && o.optionId && !isReject(o));
+  const preferred =
+    safe.find((o) => String(o.kind || '').toLowerCase() === 'allow_once') ||
+    safe.find((o) => /allow/i.test(String(o.kind || ''))) ||
+    safe.find((o) => /allow|approve|accept/i.test(`${o.optionId} ${o.name || ''}`));
+  return preferred?.optionId || null;
+}
+
 class SessionBuffer extends EventEmitter {
   constructor() {
     super();
@@ -334,6 +347,7 @@ export class AgyAcpHub extends SessionBuffer {
     this.sessionId = null;
     this.sessionTitle = '新对话';
     this.sessions = [];
+    this.approvalPolicy = 'ask'; // ask | turbo (resets to 'ask' on server restart)
     this.pendingPermissions = new Map();
     this.child = null;
     this.connection = null;
@@ -487,6 +501,7 @@ export class AgyAcpHub extends SessionBuffer {
       sessionTitle: this.sessionTitle,
       cwd: this.cwd,
       configOptions: this.configOptions,
+      approvalPolicy: this.approvalPolicy,
       sessions: activeSessions,
       projects: this.buildProjectsTree(),
       messages: this.messages,
@@ -767,10 +782,41 @@ export class AgyAcpHub extends SessionBuffer {
     this.applyUpdate(params.update);
   }
 
+  setApprovalPolicy(policy) {
+    if (policy !== 'ask' && policy !== 'turbo') {
+      throw Object.assign(new Error('无效的授权模式'), { status: 400 });
+    }
+    const changed = this.approvalPolicy !== policy;
+    this.approvalPolicy = policy;
+    if (policy === 'turbo' && this.pendingPermissions.size > 0) {
+      let resolvedAny = false;
+      for (const [id, entry] of [...this.pendingPermissions.entries()]) {
+        const optionId = pickAutoAllowOption(entry.options);
+        if (optionId) {
+          this.pendingPermissions.delete(id);
+          entry.resolve({ outcome: { outcome: 'selected', optionId } });
+          resolvedAny = true;
+        }
+      }
+      if (resolvedAny) this.emitChange('permission_resolved');
+      else if (changed) this.emitChange('config_changed');
+    } else if (changed) {
+      this.emitChange('config_changed');
+    }
+    return this.snapshot();
+  }
+
   handlePermissionRequest(params, generation, signal) {
     const cancelled = { outcome: { outcome: 'cancelled' } };
     if (generation !== this.generation || !this.turn || this.turn.cancelling || signal?.aborted ||
         params?.sessionId !== this.sessionId || this.pendingPermissions.size >= 16) return cancelled;
+    const options = (params.options || []).map(({ optionId, name, kind }) => ({ optionId, name, kind }));
+    if (this.approvalPolicy === 'turbo') {
+      const autoOptionId = pickAutoAllowOption(options);
+      if (autoOptionId) {
+        return { outcome: { outcome: 'selected', optionId: autoOptionId } };
+      }
+    }
     return new Promise(resolve => {
       const id = crypto.randomUUID();
       const tc = params.toolCall || {};
@@ -779,7 +825,7 @@ export class AgyAcpHub extends SessionBuffer {
       const entry = {
         id, sessionId: this.sessionId, title: tc.title || '需要确认操作权限', kind: tc.kind || 'other',
         rawInput: tc.rawInput == null ? null : formatPreview(tc.rawInput, 8000),
-        options: (params.options || []).map(({ optionId, name, kind }) => ({ optionId, name, kind })),
+        options,
         createdAt: Date.now(),
         resolve: outcome => {
           clearTimeout(timer);

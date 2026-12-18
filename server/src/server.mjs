@@ -219,6 +219,8 @@ const server = http.createServer(async (req, res) => {
       await hub.loadSession(body.sessionId, body.cwd, body.title);
     } else if (pathname === '/api/session/config') {
       await hub.setConfigOption(body.configId, body.value);
+    } else if (pathname === '/api/session/approval-policy') {
+      hub.setApprovalPolicy(body.policy);
     } else if (pathname === '/api/projects/add') {
       if (body.switchNow && hub.status === 'connected') await hub.newSession(body.cwd);
       else hub.addProject(body.cwd);

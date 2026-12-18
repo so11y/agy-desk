@@ -775,6 +775,106 @@
     .sparkle { color: #4285f4; font-size: 14px; flex-shrink: 0; }
     .model-sub { color: var(--ink-3); font-weight: 400; }
 
+    .composer-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      position: relative;
+    }
+    .approval-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      border: 1px solid transparent;
+      background: transparent;
+      padding: 4px 8px;
+      border-radius: 99px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--ink-2);
+      white-space: nowrap;
+      line-height: 1.2;
+    }
+    .approval-trigger:hover:not(:disabled) {
+      background: var(--surface);
+      color: var(--ink);
+    }
+    .approval-trigger.turbo {
+      color: var(--warn);
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+      font-weight: 600;
+    }
+    .approval-trigger.turbo:hover:not(:disabled) {
+      background: #fef3c7;
+      border-color: #fcd34d;
+    }
+    .approval-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .approval-popover {
+      position: absolute;
+      bottom: calc(100% + 10px);
+      right: 0;
+      width: 224px;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 14px;
+      box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+      padding: 6px;
+      display: none;
+      flex-direction: column;
+      gap: 4px;
+      z-index: 62;
+    }
+    .approval-popover.show { display: flex; }
+    .approval-option {
+      width: 100%;
+      border: 1px solid transparent;
+      background: transparent;
+      border-radius: 10px;
+      padding: 8px 10px;
+      text-align: left;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .approval-option:hover:not(:disabled) { background: var(--surface); }
+    .approval-option.active {
+      background: var(--accent-soft);
+      border-color: #bfdbfe;
+    }
+    .approval-option.active.turbo-opt {
+      background: var(--warn-bg);
+      border-color: var(--warn-border);
+    }
+    .approval-opt-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .approval-opt-desc {
+      font-size: 11.5px;
+      color: var(--ink-3);
+      margin-top: 2px;
+      line-height: 1.35;
+    }
+    .approval-check {
+      font-size: 13px;
+      color: var(--accent);
+      flex-shrink: 0;
+      margin-top: 1px;
+    }
+    .approval-option.active.turbo-opt .approval-check { color: var(--warn); }
+
     .send-circle {
       width: 34px;
       height: 34px;
@@ -979,19 +1079,42 @@
                 <span style="color:var(--ink-3);font-size:11px">▾</span>
               </button>
             </div>
-            <button class="send-circle" id="sendBtn" disabled title="发送">→</button>
+            <div class="composer-right">
+              <button class="approval-trigger" id="approvalTrigger" title="工具与命令授权策略">
+                <span class="approval-icon" id="approvalIcon"></span>
+                <span id="approvalLabel">审批</span>
+                <span style="color:var(--ink-3);font-size:10px">▾</span>
+              </button>
+              <div class="approval-popover" id="approvalPopover">
+                <button class="approval-option" data-policy="ask">
+                  <div>
+                    <div class="approval-opt-title">逐次审批（默认）</div>
+                    <div class="approval-opt-desc">执行命令或敏感操作前弹窗确认</div>
+                  </div>
+                  <span class="approval-check" data-check="ask">✓</span>
+                </button>
+                <button class="approval-option turbo-opt" data-policy="turbo">
+                  <div>
+                    <div class="approval-opt-title">Turbo（全自动）</div>
+                    <div class="approval-opt-desc">自动放行权限审批，无需手动确认</div>
+                  </div>
+                  <span class="approval-check" data-check="turbo" style="visibility:hidden">✓</span>
+                </button>
+              </div>
+              <button class="send-circle" id="sendBtn" disabled title="发送">→</button>
+            </div>
           </div>
         </div>
       </div>
     </main>
   </div>
 
-  <!-- Bottom Sheet for Model / Thinking / Mode -->
+  <!-- Bottom Sheet for Model / Thinking -->
   <div class="sheet-backdrop" id="sheetBackdrop">
     <div class="sheet-panel" id="sheetPanel">
       <div class="sheet-handle"></div>
       <div class="sheet-head">
-        <h3>模型与模式</h3>
+        <h3>模型设置</h3>
         <button class="mini-action" id="closeSheetBtn">完成</button>
       </div>
       <div id="configSheetBody" style="display:flex;flex-direction:column;gap:14px"></div>
@@ -1030,6 +1153,10 @@
       modelTrigger: document.getElementById('modelTrigger'),
       modelLabel: document.getElementById('modelLabel'),
       thoughtLabel: document.getElementById('thoughtLabel'),
+      approvalTrigger: document.getElementById('approvalTrigger'),
+      approvalIcon: document.getElementById('approvalIcon'),
+      approvalLabel: document.getElementById('approvalLabel'),
+      approvalPopover: document.getElementById('approvalPopover'),
       sheetBackdrop: document.getElementById('sheetBackdrop'),
       closeSheetBtn: document.getElementById('closeSheetBtn'),
       configSheetBody: document.getElementById('configSheetBody'),
@@ -1048,6 +1175,8 @@
     const CHEVRON_DOWN_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
     const SPINNER_SVG = '<svg class="spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
     const FAIL_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>';
+    const SHIELD_ASK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
+    const SHIELD_TURBO_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
 
     const KIND_LABEL = {
       read: '读取',
@@ -1154,11 +1283,33 @@
 
     els.tierBtn.onclick = (e) => {
       e.stopPropagation();
+      els.approvalPopover.classList.remove('show');
       els.accountPopover.classList.toggle('show');
     };
+    els.approvalTrigger.onclick = (e) => {
+      e.stopPropagation();
+      els.accountPopover.classList.remove('show');
+      els.approvalPopover.classList.toggle('show');
+    };
+    for (const optBtn of els.approvalPopover.querySelectorAll('.approval-option')) {
+      optBtn.onclick = async (e) => {
+        e.stopPropagation();
+        const policy = optBtn.dataset.policy;
+        els.approvalPopover.classList.remove('show');
+        if (!policy || !gatewayOnline) return;
+        try {
+          await api('/api/session/approval-policy', { policy });
+        } catch (err) {
+          showError(err.message);
+        }
+      };
+    }
     document.addEventListener('click', (e) => {
       if (!els.accountPopover.contains(e.target) && e.target !== els.tierBtn) {
         els.accountPopover.classList.remove('show');
+      }
+      if (!els.approvalPopover.contains(e.target) && !els.approvalTrigger.contains(e.target)) {
+        els.approvalPopover.classList.remove('show');
       }
     });
 
@@ -1317,21 +1468,21 @@
     }
 
     function renderConfigSheet(configOptions) {
-      const key = JSON.stringify(configOptions || []);
+      const visibleOptions = (configOptions || []).filter((cfg) => cfg.id !== 'mode');
+      const key = JSON.stringify(visibleOptions);
       if (key === lastConfigKey) return;
       lastConfigKey = key;
 
       els.configSheetBody.innerHTML = '';
-      if (!configOptions || configOptions.length === 0) {
+      if (visibleOptions.length === 0) {
         els.configSheetBody.innerHTML = '<div style="font-size:13px;color:var(--ink-3)">连接 Antigravity 后可切换模型与思考强度</div>';
         return;
       }
       const titleMap = {
         model: '选择模型',
         thought_level: '思考强度',
-        mode: '执行模式',
       };
-      for (const cfg of configOptions) {
+      for (const cfg of visibleOptions) {
         const group = document.createElement('div');
         const heading = document.createElement('div');
         heading.className = 'cfg-group-title';
@@ -1827,15 +1978,26 @@
         showError(agy.error || '');
       }
 
-      els.modelTrigger.disabled = !gatewayOnline || !isOnline || busy || !(agy.configOptions && agy.configOptions.length);
-      if (isOnline && agy.configOptions && agy.configOptions.length) {
-        els.modelLabel.textContent = getConfigValueLabel(agy.configOptions, 'model') || 'Antigravity';
-        const thought = getConfigValueLabel(agy.configOptions, 'thought_level');
-        const mode = getConfigValueLabel(agy.configOptions, 'mode');
-        els.thoughtLabel.textContent = [thought, mode && mode !== 'Default' ? mode : ''].filter(Boolean).join(' · ');
+      const visibleConfigs = (agy.configOptions || []).filter((c) => c.id !== 'mode');
+      els.modelTrigger.disabled = !gatewayOnline || !isOnline || busy || !visibleConfigs.length;
+      if (isOnline && visibleConfigs.length) {
+        els.modelLabel.textContent = getConfigValueLabel(visibleConfigs, 'model') || 'Antigravity';
+        els.thoughtLabel.textContent = getConfigValueLabel(visibleConfigs, 'thought_level');
       } else {
         els.modelLabel.textContent = '未连接模型';
         els.thoughtLabel.textContent = '';
+      }
+
+      const policy = agy.approvalPolicy === 'turbo' ? 'turbo' : 'ask';
+      els.approvalTrigger.disabled = !gatewayOnline;
+      els.approvalTrigger.className = policy === 'turbo' ? 'approval-trigger turbo' : 'approval-trigger';
+      els.approvalIcon.innerHTML = policy === 'turbo' ? SHIELD_TURBO_SVG : SHIELD_ASK_SVG;
+      els.approvalLabel.textContent = policy === 'turbo' ? 'Turbo' : '审批';
+      for (const optBtn of els.approvalPopover.querySelectorAll('.approval-option')) {
+        const isSelected = optBtn.dataset.policy === policy;
+        optBtn.classList.toggle('active', isSelected);
+        const check = optBtn.querySelector('.approval-check');
+        if (check) check.style.visibility = isSelected ? 'visible' : 'hidden';
       }
 
       renderConfigSheet(agy.configOptions);
@@ -1974,6 +2136,7 @@
       els.configSheetBody.replaceChildren();
       lastSidebarKey = lastPermKey = lastConfigKey = '';
       els.accountPopover.classList.remove('show');
+      els.approvalPopover.classList.remove('show');
       closeDrawer();
       closeSheet();
       els.authOverlay.classList.add('show');
