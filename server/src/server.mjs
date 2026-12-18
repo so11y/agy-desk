@@ -10,7 +10,19 @@ import { AgyAcpHub } from './acp-hub.mjs';
 import { TunnelManager } from './tunnel.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
-const PUBLIC_HTML = path.join(path.dirname(scriptPath), '..', 'public', 'index.html');
+const JS = 'text/javascript; charset=utf-8';
+const CSS = 'text/css; charset=utf-8';
+const STATIC_FILES = new Map([
+  ['/', ['public/index.html', 'text/html; charset=utf-8']],
+  ['/styles.css', ['public/styles.css', CSS]],
+  ['/js/app.js', ['public/js/app.js', JS]],
+  ['/js/markdown.js', ['public/js/markdown.js', JS]],
+  ['/js/timeline.js', ['public/js/timeline.js', JS]],
+  ['/vendor/marked.esm.js', ['node_modules/marked/lib/marked.esm.js', JS]],
+  ['/vendor/purify.es.mjs', ['node_modules/dompurify/dist/purify.es.mjs', JS]],
+  ['/vendor/highlight.es.min.js', ['node_modules/@highlightjs/cdn-assets/es/highlight.min.js', JS]],
+  ['/vendor/github.min.css', ['node_modules/@highlightjs/cdn-assets/styles/github.min.css', CSS]],
+]);
 const PORT = Number(process.env.AGY_DESK_PORT || 3188);
 const adminToken = process.env.AGY_DESK_ADMIN_TOKEN;
 const runtimeFile = process.env.AGY_DESK_RUNTIME_FILE || path.resolve(path.dirname(scriptPath), '../../logs/runtime.json');
@@ -172,13 +184,21 @@ const server = http.createServer(async (req, res) => {
           'Set-Cookie': pairingCookie(req, token) });
         return res.end();
       }
-      const stream = fs.createReadStream(PUBLIC_HTML);
+    }
+    // Only literal allowlisted paths can select a file, even after URL normalization.
+    const asset = req.method === 'GET' && req.url.split('?', 1)[0] === pathname && STATIC_FILES.get(pathname);
+    if (asset) {
+      const [file, contentType] = asset;
+      const stream = fs.createReadStream(path.join(path.dirname(scriptPath), '..', file));
       stream.on('error', () => res.headersSent ? res.destroy() : sendJson(res, 500, { ok: false, error: '页面不可用' }));
       res.on('close', () => stream.destroy());
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'no-store');
-      res.setHeader('Referrer-Policy', 'no-referrer');
-      res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'");
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', pathname.startsWith('/vendor/') ? 'public, max-age=86400' : 'no-store');
+      if (pathname === '/') {
+        res.setHeader('Referrer-Policy', 'no-referrer');
+        res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self'");
+      }
       return stream.pipe(res);
     }
     const pair = post && pathname === '/api/auth/pair';

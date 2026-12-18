@@ -1,0 +1,735 @@
+import { escapeHtml } from './markdown.js';
+import { createTimeline } from './timeline.js';
+
+const els = {
+  appShell: document.getElementById('appShell'),
+  chatTitle: document.getElementById('chatTitle'),
+  tierBtn: document.getElementById('tierBtn'),
+  accountPopover: document.getElementById('accountPopover'),
+  accountName: document.getElementById('accountName'),
+  accountEmail: document.getElementById('accountEmail'),
+  accountTags: document.getElementById('accountTags'),
+  inlineNewBtn: document.getElementById('inlineNewBtn'),
+  agentList: document.getElementById('agentList'),
+  cwdInput: document.getElementById('cwdInput'),
+  applyCwdBtn: document.getElementById('applyCwdBtn'),
+  projectTree: document.getElementById('projectTree'),
+  errorBanner: document.getElementById('errorBanner'),
+  messages: document.getElementById('messages'),
+  permTray: document.getElementById('permTray'),
+  promptInput: document.getElementById('promptInput'),
+  sendBtn: document.getElementById('sendBtn'),
+  modelTrigger: document.getElementById('modelTrigger'),
+  modelLabel: document.getElementById('modelLabel'),
+  thoughtLabel: document.getElementById('thoughtLabel'),
+  approvalTrigger: document.getElementById('approvalTrigger'),
+  approvalIcon: document.getElementById('approvalIcon'),
+  approvalLabel: document.getElementById('approvalLabel'),
+  approvalPopover: document.getElementById('approvalPopover'),
+  sheetBackdrop: document.getElementById('sheetBackdrop'),
+  closeSheetBtn: document.getElementById('closeSheetBtn'),
+  configSheetBody: document.getElementById('configSheetBody'),
+  sidebar: document.getElementById('sidebar'),
+  backdrop: document.getElementById('backdrop'),
+  menuBtn: document.getElementById('menuBtn'),
+  authOverlay: document.getElementById('authOverlay'),
+  tokenInput: document.getElementById('tokenInput'),
+  pairBtn: document.getElementById('pairBtn'),
+  authErr: document.getElementById('authErr'),
+};
+
+const SHIELD_ASK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
+const SHIELD_TURBO_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+
+let snapshot = null;
+let ws = null;
+let reconnectTimer = null;
+let gatewayOnline = true;
+let checkingOnline = false;
+let submitting = false;
+
+const timeline = createTimeline(els.messages, { onConnect: doConnect, copyText: copyTextReliable, showError });
+let lastSidebarKey = '';
+let lastPermKey = '';
+let lastConfigKey = '';
+
+// VisualViewport lock for mobile soft keyboard
+let baselineHeight = window.innerHeight;
+let viewportWidth = window.innerWidth;
+function syncViewport() {
+  const vv = window.visualViewport;
+  const h = vv ? Math.round(vv.height) : window.innerHeight;
+  const top = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+  const atBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 95;
+  const editable = document.activeElement?.matches('textarea, input, [contenteditable="true"]');
+  if (viewportWidth !== window.innerWidth) {
+    viewportWidth = window.innerWidth;
+    baselineHeight = Math.max(window.innerHeight, h);
+  } else if (!editable && top === 0) {
+    baselineHeight = h;
+  } else {
+    baselineHeight = Math.max(baselineHeight, h);
+  }
+  document.documentElement.style.setProperty('--visible-height', h + 'px');
+  document.documentElement.style.setProperty('--visible-top', top + 'px');
+  const kbOpen = Boolean(editable && baselineHeight - h > 120);
+  const wasOpen = document.body.classList.contains('kb-open');
+  document.body.classList.toggle('kb-open', kbOpen);
+  if (kbOpen && !wasOpen && atBottom) {
+    requestAnimationFrame(() => { els.messages.scrollTop = els.messages.scrollHeight; });
+  }
+  if (!kbOpen && top === 0 && window.scrollY !== 0) window.scrollTo(0, 0);
+}
+
+window.addEventListener('orientationchange', () => {
+  viewportWidth = 0;
+  requestAnimationFrame(syncViewport);
+});
+document.addEventListener('focusin', syncViewport);
+document.addEventListener('focusout', () => setTimeout(syncViewport, 80));
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewport);
+  window.visualViewport.addEventListener('scroll', syncViewport);
+}
+window.addEventListener('resize', syncViewport);
+els.promptInput.addEventListener('blur', () => {
+  setTimeout(() => {
+    window.scrollTo(0, 0);
+    syncViewport();
+  }, 60);
+});
+syncViewport();
+
+function closeDrawer() {
+  els.sidebar.classList.remove('open');
+  els.backdrop.classList.remove('show');
+}
+els.menuBtn.onclick = () => {
+  els.promptInput.blur();
+  els.sidebar.classList.toggle('open');
+  els.backdrop.classList.toggle('show');
+};
+els.backdrop.onclick = closeDrawer;
+
+function openSheet() {
+  els.promptInput.blur();
+  els.sheetBackdrop.classList.add('show');
+}
+function closeSheet() {
+  els.sheetBackdrop.classList.remove('show');
+}
+els.modelTrigger.onclick = () => openSheet();
+els.closeSheetBtn.onclick = closeSheet;
+els.sheetBackdrop.onclick = (e) => {
+  if (e.target === els.sheetBackdrop) closeSheet();
+};
+
+els.tierBtn.onclick = (e) => {
+  e.stopPropagation();
+  els.approvalPopover.classList.remove('show');
+  els.accountPopover.classList.toggle('show');
+};
+els.approvalTrigger.onclick = (e) => {
+  e.stopPropagation();
+  els.accountPopover.classList.remove('show');
+  els.approvalPopover.classList.toggle('show');
+};
+for (const optBtn of els.approvalPopover.querySelectorAll('.approval-option')) {
+  optBtn.onclick = async (e) => {
+    e.stopPropagation();
+    const policy = optBtn.dataset.policy;
+    els.approvalPopover.classList.remove('show');
+    if (!policy || !gatewayOnline) return;
+    try {
+      await api('/api/session/approval-policy', { policy });
+    } catch (err) {
+      showError(err.message);
+    }
+  };
+}
+document.addEventListener('click', (e) => {
+  if (!els.accountPopover.contains(e.target) && e.target !== els.tierBtn) {
+    els.accountPopover.classList.remove('show');
+  }
+  if (!els.approvalPopover.contains(e.target) && !els.approvalTrigger.contains(e.target)) {
+    els.approvalPopover.classList.remove('show');
+  }
+});
+
+async function copyTextReliable(text) {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return;
+    } catch { /* Fall back when clipboard permission is unavailable. */ }
+  }
+  const previous = document.activeElement;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.className = 'clipboard-source';
+  ta.readOnly = true;
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  try {
+    if (!document.execCommand('copy')) throw new Error('复制失败');
+  } finally {
+    ta.remove();
+    previous?.focus({ preventScroll: true });
+  }
+}
+
+async function api(path, body) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), path === '/api/state' ? 8000 : 65000);
+  try {
+    const res = await fetch(path, {
+      signal: controller.signal,
+      method: body === undefined ? 'GET' : 'POST',
+      headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    if (res.status === 401) {
+      requirePairing();
+      throw new Error('未认证');
+    }
+    const data = await res.json();
+    if (!res.ok || data.ok === false) {
+      throw new Error(data.error || `请求失败 (${res.status})`);
+    }
+    if (path !== '/api/state' && data.snapshot && !authRequired && snapshot?.instanceId === data.snapshot.instanceId) {
+      acceptSnapshot(data.snapshot);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function shortTierLabel(tierName) {
+  if (!tierName) return 'Pro';
+  if (/ultra/i.test(tierName)) return 'Ultra';
+  if (/pro/i.test(tierName)) return 'Pro';
+  if (/enterprise/i.test(tierName)) return 'Enterprise';
+  if (/team/i.test(tierName)) return 'Team';
+  if (/free/i.test(tierName)) return 'Free';
+  return tierName;
+}
+
+function showError(msg) {
+  if (!msg) {
+    els.errorBanner.classList.remove('show');
+    els.errorBanner.textContent = '';
+    return;
+  }
+  els.errorBanner.textContent = msg;
+  els.errorBanner.classList.add('show');
+}
+
+function getConfigValueLabel(configOptions, id) {
+  const cfg = (configOptions || []).find((c) => c.id === id);
+  if (!cfg) return '';
+  const opt = (cfg.options || []).find((o) => o.value === cfg.currentValue);
+  return opt?.name || cfg.currentValue || '';
+}
+
+function updateSendButton() {
+  const agy = snapshot?.agy;
+  const isOnline = gatewayOnline && agy && (agy.status === 'connected' || agy.status === 'busy');
+  const busy = agy?.status === 'busy';
+  if (busy) {
+    els.sendBtn.textContent = '■';
+    els.sendBtn.title = '停止';
+    els.sendBtn.className = 'send-circle stop';
+    els.sendBtn.disabled = !gatewayOnline;
+  } else {
+    els.sendBtn.textContent = '→';
+    els.sendBtn.title = '发送';
+    els.sendBtn.className = 'send-circle';
+    els.sendBtn.disabled = submitting || !isOnline || !els.promptInput.value.trim();
+  }
+}
+
+function renderConfigSheet(configOptions) {
+  const visibleOptions = (configOptions || []).filter((cfg) => cfg.id !== 'mode');
+  const key = JSON.stringify(visibleOptions);
+  if (key === lastConfigKey) return;
+  lastConfigKey = key;
+
+  els.configSheetBody.innerHTML = '';
+  if (visibleOptions.length === 0) {
+    els.configSheetBody.innerHTML = '<div class="config-hint muted">连接 Antigravity 后可切换模型与思考强度</div>';
+    return;
+  }
+  const titleMap = {
+    model: '选择模型',
+    thought_level: '思考强度',
+  };
+  for (const cfg of visibleOptions) {
+    const group = document.createElement('div');
+    const heading = document.createElement('div');
+    heading.className = 'cfg-group-title';
+    heading.textContent = titleMap[cfg.id] || cfg.name || cfg.id;
+    group.appendChild(heading);
+
+    const chips = document.createElement('div');
+    chips.className = 'cfg-chips';
+    for (const opt of cfg.options || []) {
+      const btn = document.createElement('button');
+      btn.className = `cfg-chip ${opt.value === cfg.currentValue ? 'selected' : ''}`;
+      btn.textContent = opt.name || opt.value;
+      btn.onclick = async () => {
+        try {
+          await api('/api/session/config', { configId: cfg.id, value: opt.value });
+        } catch (e) {
+          showError(e.message);
+        }
+      };
+      chips.appendChild(btn);
+    }
+    group.appendChild(chips);
+    els.configSheetBody.appendChild(group);
+  }
+}
+
+function renderSidebar(agy, isOnline) {
+  const sidebarKey = JSON.stringify({
+    gatewayOnline,
+    agents: snapshot.agents,
+    status: agy.status,
+    sessionId: agy.sessionId,
+    cwd: agy.cwd,
+    projects: agy.projects,
+  });
+  if (sidebarKey === lastSidebarKey) return;
+  lastSidebarKey = sidebarKey;
+
+  els.agentList.innerHTML = '';
+  for (const a of snapshot.agents) {
+    const card = document.createElement('div');
+    const active = a.id === 'agy' && isOnline;
+    card.className = `agent-card ${active ? 'active' : ''} ${a.enabled ? '' : 'disabled'}`;
+    const badgeHtml = a.enabled
+      ? (active ? '<span class="badge ok">已连接</span>' : `<span class="badge">${a.found ? '就绪' : '未安装'}</span>`)
+      : '<span class="badge">暂未启用</span>';
+
+    card.innerHTML = `
+      <div class="agent-row">
+        <span class="agent-name">${escapeHtml(a.name)} (${escapeHtml(a.cli)})</span>
+        ${badgeHtml}
+      </div>
+      <div class="agent-meta">${escapeHtml(a.path || 'PATH 中未检测到')}</div>
+    `;
+
+    const btn = document.createElement('button');
+    if (!a.enabled) {
+      btn.textContent = 'Codex 暂未启用';
+      btn.disabled = true;
+    } else if (active) {
+      btn.textContent = '断开连接';
+      btn.className = 'danger';
+      btn.disabled = !gatewayOnline;
+      btn.onclick = () => doDisconnect();
+    } else {
+      btn.textContent = agy.status === 'connecting' ? '连接中...' : '连接 Antigravity';
+      btn.className = 'primary';
+      btn.disabled = !gatewayOnline || !a.found || agy.status === 'connecting';
+      btn.onclick = () => { doConnect(); closeDrawer(); };
+    }
+    card.appendChild(btn);
+    els.agentList.appendChild(card);
+  }
+
+  els.projectTree.innerHTML = '';
+  const projects = agy.projects || [];
+  if (projects.length === 0) {
+    els.projectTree.innerHTML = '<div class="project-hint muted">暂无项目目录</div>';
+    return;
+  }
+
+  for (const proj of projects) {
+    const group = document.createElement('div');
+    group.className = 'project-group';
+
+    const header = document.createElement('div');
+    header.className = `project-header ${proj.active ? 'active' : ''}`;
+    header.title = proj.cwd;
+
+    const nameEl = document.createElement('div');
+    nameEl.className = 'project-name';
+    nameEl.textContent = `📁 ${proj.name}`;
+
+    const addChatBtn = document.createElement('button');
+    addChatBtn.className = 'project-add-btn';
+    addChatBtn.textContent = '＋';
+    addChatBtn.title = `在 ${proj.name} 新建对话`;
+    addChatBtn.disabled = !gatewayOnline || !isOnline || agy.status === 'busy';
+    addChatBtn.onclick = async () => {
+      try {
+        await api('/api/session/new', { cwd: proj.cwd });
+        closeDrawer();
+      } catch (e) {
+        showError(e.message);
+      }
+    };
+
+    header.appendChild(nameEl);
+    header.appendChild(addChatBtn);
+    group.appendChild(header);
+
+    if (!proj.sessions || proj.sessions.length === 0) {
+      const hint = document.createElement('div');
+      hint.className = 'session-hint muted';
+      hint.textContent = '暂无历史对话';
+      group.appendChild(hint);
+    } else {
+      for (const s of proj.sessions) {
+        const btn = document.createElement('button');
+        btn.className = `session-item ${s.sessionId === agy.sessionId ? 'active' : ''}`;
+        btn.textContent = s.title || s.sessionId;
+        btn.disabled = !gatewayOnline || !isOnline || agy.status === 'busy';
+        btn.onclick = async () => {
+          try {
+            await api('/api/session/load', { sessionId: s.sessionId, cwd: s.cwd, title: s.title });
+            closeDrawer();
+          } catch (e) {
+            showError(e.message);
+          }
+        };
+        group.appendChild(btn);
+      }
+    }
+    els.projectTree.appendChild(group);
+  }
+}
+
+function renderPermissions(perms) {
+  const key = JSON.stringify(perms || []);
+  if (key === lastPermKey) return;
+  lastPermKey = key;
+
+  els.permTray.innerHTML = '';
+  for (const p of perms || []) {
+    const card = document.createElement('div');
+    card.className = 'perm-card';
+    const rawHtml = p.rawInput ? `<div class="perm-raw">${escapeHtml(typeof p.rawInput === 'string' ? p.rawInput : JSON.stringify(p.rawInput, null, 2))}</div>` : '';
+    card.innerHTML = `<div class="perm-title">需要确认：${escapeHtml(p.title)}</div>${rawHtml}`;
+    const actions = document.createElement('div');
+    actions.className = 'perm-actions';
+    for (const opt of p.options) {
+      const btn = document.createElement('button');
+      btn.textContent = opt.name || opt.optionId;
+      if (/allow/i.test(opt.kind || '')) btn.className = 'primary';
+      if (/reject/i.test(opt.kind || '')) btn.className = 'danger';
+      btn.onclick = () => api(`/api/permissions/${encodeURIComponent(p.id)}`, { optionId: opt.optionId }).catch((e) => showError(e.message));
+      actions.appendChild(btn);
+    }
+    card.appendChild(actions);
+    els.permTray.appendChild(card);
+  }
+}
+
+function render() {
+  if (!snapshot) return;
+  const agy = snapshot.agy;
+  const isOnline = agy.status === 'connected' || agy.status === 'busy';
+  const busy = agy.status === 'busy';
+
+  els.chatTitle.textContent = isOnline ? (agy.sessionTitle || '新对话') : 'Agy Desk';
+  els.inlineNewBtn.disabled = !gatewayOnline || !isOnline || busy;
+
+  // Clean top-right Pro pill only
+  if (!gatewayOnline) {
+    els.tierBtn.textContent = '离线';
+    els.tierBtn.className = 'pro-pill offline';
+  } else {
+    els.tierBtn.textContent = shortTierLabel(agy.tier?.name);
+    els.tierBtn.className = 'pro-pill';
+  }
+
+  els.accountName.textContent = agy.account?.name || 'Antigravity';
+  els.accountEmail.textContent = agy.account?.email || '未检测到本地登录邮箱';
+  const tags = [];
+  if (agy.tier?.name) tags.push(`<span class="badge ok">${escapeHtml(agy.tier.name)}</span>`);
+  tags.push(`<span class="badge">${gatewayOnline ? (isOnline ? 'agy 在线' : 'agy 未连接') : '网关离线'}</span>`);
+  tags.push('<span class="badge">独立库 agy-desk</span>');
+  els.accountTags.innerHTML = tags.join('');
+
+  if (!gatewayOnline) {
+    showError('与电脑端连接已断开，正在尝试重新连接...');
+  } else {
+    showError(agy.error || '');
+  }
+
+  const visibleConfigs = (agy.configOptions || []).filter((c) => c.id !== 'mode');
+  els.modelTrigger.disabled = !gatewayOnline || !isOnline || busy || !visibleConfigs.length;
+  if (isOnline && visibleConfigs.length) {
+    els.modelLabel.textContent = getConfigValueLabel(visibleConfigs, 'model') || 'Antigravity';
+    els.thoughtLabel.textContent = getConfigValueLabel(visibleConfigs, 'thought_level');
+  } else {
+    els.modelLabel.textContent = '未连接模型';
+    els.thoughtLabel.textContent = '';
+  }
+
+  const policy = agy.approvalPolicy === 'turbo' ? 'turbo' : 'ask';
+  els.approvalTrigger.disabled = !gatewayOnline;
+  els.approvalTrigger.className = policy === 'turbo' ? 'approval-trigger turbo' : 'approval-trigger';
+  els.approvalIcon.innerHTML = policy === 'turbo' ? SHIELD_TURBO_SVG : SHIELD_ASK_SVG;
+  els.approvalLabel.textContent = policy === 'turbo' ? 'Turbo' : '审批';
+  for (const optBtn of els.approvalPopover.querySelectorAll('.approval-option')) {
+    const isSelected = optBtn.dataset.policy === policy;
+    optBtn.classList.toggle('active', isSelected);
+  }
+
+  renderConfigSheet(agy.configOptions);
+  renderSidebar(agy, isOnline);
+  timeline.renderMessages(agy, isOnline);
+  renderPermissions(agy.pendingPermissions);
+  updateSendButton();
+}
+
+async function doConnect() {
+  try {
+    showError('');
+    await api('/api/agents/agy/connect', {});
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+async function doDisconnect() {
+  try {
+    await api('/api/agents/agy/disconnect', {});
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+async function doSend() {
+  if (submitting || !gatewayOnline || snapshot?.agy.status !== 'connected') return;
+  const draft = els.promptInput.value;
+  const text = draft.trim();
+  if (!text) return;
+  submitting = true;
+  updateSendButton();
+  try {
+    await api('/api/chat/prompt', { text });
+    if (els.promptInput.value === draft) {
+      els.promptInput.value = '';
+      els.promptInput.style.height = 'auto';
+    }
+    requestAnimationFrame(() => { els.messages.scrollTop = els.messages.scrollHeight; });
+  } catch (e) {
+    showError(e.message);
+  } finally {
+    submitting = false;
+    updateSendButton();
+  }
+}
+
+els.inlineNewBtn.onclick = () => {
+  api('/api/session/new', {}).catch((e) => showError(e.message));
+};
+
+els.applyCwdBtn.onclick = async () => {
+  const cwd = els.cwdInput.value.trim();
+  if (!cwd) return;
+  try {
+    await api('/api/projects/add', { cwd, switchNow: true });
+    els.cwdInput.value = '';
+    closeDrawer();
+  } catch (e) {
+    showError(e.message);
+  }
+};
+
+els.sendBtn.onclick = () => {
+  if (snapshot?.agy.status === 'busy') {
+    if (gatewayOnline) api('/api/chat/cancel', {}).catch(e => showError(e.message));
+  } else doSend();
+};
+els.promptInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && snapshot?.agy.status !== 'busy') {
+    e.preventDefault();
+    if (!els.sendBtn.disabled) doSend();
+  }
+});
+els.promptInput.addEventListener('input', () => {
+  els.promptInput.style.height = 'auto';
+  els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 120) + 'px';
+  updateSendButton();
+});
+
+els.pairBtn.onclick = async () => {
+  const token = els.tokenInput.value.trim();
+  if (!token) return;
+  els.authErr.hidden = true;
+  try {
+    const res = await fetch('/api/auth/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      els.authErr.textContent = data.error || '验证失败';
+      els.authErr.hidden = false;
+      return;
+    }
+    authRequired = false;
+    els.tokenInput.value = '';
+    els.authOverlay.classList.remove('show');
+    checkOnlineAndSync(true);
+  } catch (e) {
+    els.authErr.textContent = e.message;
+    els.authErr.hidden = false;
+  }
+};
+
+// OnShow / Foreground online check + auto-reconnect
+let lastActivity = 0;
+let retryRequested = false;
+let authRequired = false;
+
+function acceptSnapshot(next) {
+  if (!next || (snapshot && next.instanceId === snapshot.instanceId && next.revision <= snapshot.revision)) return;
+  snapshot = next;
+  render();
+}
+
+function retireSocket() {
+  const old = ws;
+  ws = null;
+  if (old) try { old.close(); } catch {}
+}
+
+function requirePairing() {
+  authRequired = true;
+  clearTimeout(reconnectTimer);
+  retireSocket();
+  snapshot = null;
+  timeline.clear();
+  els.permTray.replaceChildren();
+  els.projectTree.replaceChildren();
+  els.agentList.replaceChildren();
+  els.configSheetBody.replaceChildren();
+  lastSidebarKey = lastPermKey = lastConfigKey = '';
+  els.accountPopover.classList.remove('show');
+  els.approvalPopover.classList.remove('show');
+  closeDrawer();
+  closeSheet();
+  els.authOverlay.classList.add('show');
+}
+
+function retry(delay = 2000) {
+  clearTimeout(reconnectTimer);
+  if (!authRequired) reconnectTimer = setTimeout(() => checkOnlineAndSync(true), delay);
+}
+
+function openWs(force = false) {
+  if (!force && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  retireSocket();
+  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(proto + '//' + location.host + '/ws');
+  ws = socket;
+  lastActivity = Date.now();
+  socket.onopen = () => {
+    if (socket !== ws) return;
+    lastActivity = Date.now();
+    gatewayOnline = true;
+    if (snapshot) render();
+  };
+  socket.onmessage = ev => {
+    if (socket !== ws) return;
+    lastActivity = Date.now();
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.snapshot) {
+        gatewayOnline = true;
+        acceptSnapshot(msg.snapshot);
+      }
+    } catch {}
+  };
+  socket.onclose = ev => {
+    if (socket !== ws) return;
+    ws = null;
+    gatewayOnline = false;
+    if (ev.code === 4001) return requirePairing();
+    if (snapshot) render();
+    retry();
+  };
+  socket.onerror = () => {
+    if (socket === ws) {
+      try { socket.close(); } catch {}
+    }
+  };
+}
+
+async function checkOnlineAndSync(forceReconnect = false) {
+  if (authRequired) return;
+  if (checkingOnline) {
+    retryRequested ||= forceReconnect;
+    return;
+  }
+  checkingOnline = true;
+  clearTimeout(reconnectTimer);
+  const previous = snapshot;
+  try {
+    const res = await api('/api/state');
+    if (authRequired) return;
+    gatewayOnline = true;
+    if (snapshot === previous || snapshot?.instanceId === res.snapshot.instanceId) {
+      if (snapshot && snapshot.instanceId !== res.snapshot.instanceId) retireSocket();
+      acceptSnapshot(res.snapshot);
+    }
+    openWs(forceReconnect || Date.now() - lastActivity > 40_000);
+  } catch (err) {
+    if (authRequired) return;
+    gatewayOnline = false;
+    if (snapshot) render();
+    else {
+      els.tierBtn.textContent = '离线';
+      showError('无法连接到电脑端 Agy Desk 网关，正在重试...');
+    }
+    retry(2500);
+  } finally {
+    checkingOnline = false;
+    if (retryRequested) {
+      retryRequested = false;
+      checkOnlineAndSync(true);
+    }
+  }
+}
+
+setInterval(() => {
+  if (document.visibilityState === 'visible' && ws && Date.now() - lastActivity > 40_000) {
+    retireSocket();
+    checkOnlineAndSync(true);
+  }
+}, 10_000);
+setInterval(timeline.refreshTimes, 30_000);
+
+// Trigger immediate online check whenever page returns to foreground (onshow)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    syncViewport();
+    checkOnlineAndSync(true);
+  }
+});
+window.addEventListener('pageshow', e => {
+  syncViewport();
+  checkOnlineAndSync(e.persisted);
+});
+window.addEventListener('focus', () => {
+  checkOnlineAndSync(false);
+});
+window.addEventListener('online', () => {
+  checkOnlineAndSync(true);
+});
+window.addEventListener('offline', () => {
+  gatewayOnline = false;
+  if (snapshot) render();
+  else showError('手机网络已断开');
+});
+
+checkOnlineAndSync(true);
