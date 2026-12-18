@@ -74,6 +74,7 @@ function folderLabel(p) {
 }
 
 const MAX_TEXT = 128_000;
+const MAX_QUEUE_BYTES = 256 * 1024;
 const conflict = message => Object.assign(new Error(message), { status: 409 });
 
 function normalizeOptions(options = []) {
@@ -84,16 +85,46 @@ function normalizeOptions(options = []) {
 }
 
 export function pickAutoAllowOption(options) {
-  if (!Array.isArray(options) || options.length === 0) return null;
-  const isReject = (o) =>
-    /reject|deny|cancel/i.test(String(o?.kind || '')) ||
-    /reject|deny/i.test(String(o?.optionId || ''));
-  const safe = options.filter((o) => typeof o?.optionId === 'string' && o.optionId && !isReject(o));
-  const preferred =
-    safe.find((o) => String(o.kind || '').toLowerCase() === 'allow_once') ||
-    safe.find((o) => /allow/i.test(String(o.kind || ''))) ||
-    safe.find((o) => /allow|approve|accept/i.test(`${o.optionId} ${o.name || ''}`));
-  return preferred?.optionId || null;
+  if (!Array.isArray(options)) return null;
+  return options.find(o => typeof o?.optionId === 'string' && o.optionId &&
+    String(o.kind || '').toLowerCase() === 'allow_once')?.optionId ?? null;
+}
+
+function tokenStat(file) {
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  if (stat && (stat.isSymbolicLink() || !stat.isFile())) throw new Error('OAuth 凭据必须是普通文件');
+  return stat;
+}
+
+function tokenAccount(file) {
+  const raw = fs.readFileSync(file, 'utf8');
+  let email;
+  try { email = JSON.parse(raw)?.id_token_email; }
+  catch { throw new Error('OAuth 凭据格式无效'); } // Parser errors can contain token fragments.
+  return typeof email === 'string' ? email.trim().toLowerCase() : '';
+}
+
+function replaceToken(from, to, source, destination) {
+  const tmp = `${to}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.linkSync(from, tmp);
+  } catch (err) {
+    if (err.code !== 'EXDEV') throw err;
+    fs.copyFileSync(from, tmp, fs.constants.COPYFILE_EXCL);
+  }
+  try {
+    // Do not publish a stale link after a concurrent sign-in or refresh.
+    for (const [file, previous] of [[from, source], [to, destination]]) {
+      const current = tokenStat(file);
+      if (current?.dev !== previous?.dev || current?.ino !== previous?.ino || current?.mtimeNs !== previous?.mtimeNs) {
+        throw conflict('OAuth 凭据已变更，请重试');
+      }
+    }
+    fs.renameSync(tmp, to);
+  } catch (err) {
+    fs.unlinkSync(tmp);
+    throw err;
+  }
 }
 
 class SessionBuffer extends EventEmitter {
@@ -355,14 +386,30 @@ export class AgyAcpHub extends SessionBuffer {
   }
 
   ensureIsolatedDataDir() {
-    fs.mkdirSync(this.isolatedDataPath, { recursive: true });
-    // Copy ONLY the OAuth login token from antigravity-cli on first run so the user
-    // gets a 100% clean isolated conversation history without needing to re-login.
     const targetToken = path.join(this.isolatedDataPath, 'antigravity-oauth-token');
     const sourceToken = path.join(this.geminiRoot, 'antigravity-cli', 'antigravity-oauth-token');
-    if (!fs.existsSync(targetToken) && fs.existsSync(sourceToken)) {
-      fs.copyFileSync(sourceToken, targetToken);
+    for (const dir of [this.geminiRoot, path.dirname(sourceToken), this.isolatedDataPath]) {
+      if (fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+        throw new Error('OAuth 凭据目录不能是符号链接或联接点');
+      }
     }
+    fs.mkdirSync(this.isolatedDataPath, { recursive: true });
+    const src = tokenStat(sourceToken);
+    const dst = tokenStat(targetToken);
+    this.accountExpiry = 0;
+    if (!src) {
+      if (dst) fs.unlinkSync(targetToken);
+      return;
+    }
+    if (dst && src.dev === dst.dev && src.ino === dst.ino) return;
+    if (dst) {
+      const account = tokenAccount(sourceToken);
+      const deskAccount = tokenAccount(targetToken);
+      if (account && account === deskAccount && dst.mtimeNs > src.mtimeNs) {
+        return replaceToken(targetToken, sourceToken, dst, src);
+      }
+    }
+    replaceToken(sourceToken, targetToken, src, dst);
   }
 
   loadPinnedProjects() {
@@ -499,11 +546,12 @@ export class AgyAcpHub extends SessionBuffer {
       tier: this.tier,
       appDataDir: this.isolatedDataPath,
       sessionId: this.sessionId,
+      activeTurnId: this.turn?.id ?? null,
       sessionTitle: this.sessionTitle,
       cwd: this.cwd,
       configOptions: this.configOptions,
       approvalPolicy: this.approvalPolicy,
-      queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt }) => ({ id, text, createdAt })),
+      queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt }) => ({ id, text: text.slice(0, 240), createdAt })),
       sessions: activeSessions,
       projects: this.buildProjectsTree(),
       messages: this.messages,
@@ -725,7 +773,7 @@ export class AgyAcpHub extends SessionBuffer {
     this.messages.push({ id: crypto.randomUUID(), role: 'user', text: clean, blocks: [], createdAt: Date.now() }, assistant);
     this.trimHistory();
     this.activeAssistantMsgId = assistant.id;
-    this.turn = { assistant, sessionId: this.sessionId, cancelling: false };
+    this.turn = { id: crypto.randomUUID(), assistant, sessionId: this.sessionId, cancelling: false };
     this.status = 'busy';
     this.error = null;
     this.emitChange('prompt_started');
@@ -733,7 +781,8 @@ export class AgyAcpHub extends SessionBuffer {
   }
 
   // Deliberately synchronous until the turn or queue entry has been reserved and published.
-  sendPrompt(text) {
+  sendPrompt(text, expectedSessionId) {
+    if (expectedSessionId !== undefined && expectedSessionId !== this.sessionId) throw conflict('会话已切换，请确认后再发送');
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) throw Object.assign(new Error('请输入内容'), { status: 400 });
     if (clean.length > MAX_TEXT) throw Object.assign(new Error('消息过长'), { status: 413 });
@@ -742,7 +791,11 @@ export class AgyAcpHub extends SessionBuffer {
     if (this.turn) {
       if (this.turn.cancelling) throw conflict('正在停止当前回复，请稍候');
       if (this.queuedPrompts.length >= 20) throw conflict('排队消息已达上限（20 条）');
-      this.queuedPrompts.push({ id: crypto.randomUUID(), text: clean, createdAt: Date.now() });
+      const bytes = Buffer.byteLength(clean);
+      if (this.queuedPrompts.reduce((sum, q) => sum + q.bytes, bytes) > MAX_QUEUE_BYTES) {
+        throw Object.assign(new Error('排队消息总大小不能超过 256 KiB'), { status: 413 });
+      }
+      this.queuedPrompts.push({ id: crypto.randomUUID(), text: clean, bytes, createdAt: Date.now() });
       this.emitChange('queue_changed');
       return Promise.resolve({ queued: true });
     }
@@ -757,7 +810,7 @@ export class AgyAcpHub extends SessionBuffer {
         sessionId: turn.sessionId, prompt: [{ type: 'text', text }],
       }, 30 * 60_000);
       if (turn !== this.turn) return;
-      msg.stopReason = res?.stopReason || 'end_turn';
+      msg.stopReason = res?.stopReason || 'unknown';
     } catch (err) {
       if (turn !== this.turn) return;
       msg.error = err.message;
@@ -771,10 +824,11 @@ export class AgyAcpHub extends SessionBuffer {
         this.activeAssistantMsgId = null;
         this.turn = null;
         this.status = 'connected';
+        if (msg.error || msg.stopReason !== 'end_turn') this.queuedPrompts = [];
         this.trimHistory();
         this.emitChange(msg.error ? 'prompt_error' : 'prompt_finished');
         void this.refreshSessionsSafe();
-        if (!turn.cancelling && !msg.error && this.connection &&
+        if (!turn.cancelling && !msg.error && msg.stopReason === 'end_turn' && this.connection &&
             this.sessionId === turn.sessionId && !this.transitioning && this.queuedPrompts.length > 0) {
           const next = this.queuedPrompts.shift();
           this.startTurn(next.text).catch(() => {});
@@ -783,8 +837,9 @@ export class AgyAcpHub extends SessionBuffer {
     }
   }
 
-  cancelTurn() {
+  cancelTurn(expectedTurnId) {
     const turn = this.turn;
+    if (expectedTurnId !== undefined && turn?.id !== expectedTurnId) throw conflict('当前回复已结束');
     if (!turn || turn.cancelling) return;
     turn.cancelling = true;
     this.queuedPrompts = [];

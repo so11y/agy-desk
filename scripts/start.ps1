@@ -6,6 +6,32 @@ $appExe = Join-Path $root 'dist\Agy Desk\Agy Desk.exe'
 $logsDir = Join-Path $root 'logs'
 $runtimeFile = Join-Path $logsDir 'runtime.json'
 
+function Protect-GatewayPath([string]$Path, [switch]$Directory, [switch]$IncludeSystem) {
+  $item = Get-Item -LiteralPath $Path -Force
+  if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.PSIsContainer -ne [bool]$Directory) {
+    throw "无法保护重定向或类型不符的路径：$Path"
+  }
+  $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  if ($Directory) {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $inherit = 'ContainerInherit,ObjectInherit'
+  } else {
+    $acl = New-Object System.Security.AccessControl.FileSecurity
+    $inherit = 'None'
+  }
+  $acl.SetAccessRuleProtection($true, $false)
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', $inherit, 'None', 'Allow'))
+  if ($IncludeSystem) {
+    # Atomic replacements inherit the directory's file rules.
+    $flags = if ($Directory) { 'InheritOnly' } else { 'None' }
+    foreach ($id in 'S-1-5-18', 'S-1-5-32-544') {
+      $sid = [Security.Principal.SecurityIdentifier]::new($id)
+      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', $inherit, $flags, 'Allow'))
+    }
+  }
+  Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
 function Read-GatewayRuntime {
   if (-not (Test-Path -LiteralPath $runtimeFile -PathType Leaf)) { return }
   $state = Get-Content -LiteralPath $runtimeFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -60,8 +86,10 @@ try {
       if (-not $gateway.WaitForExit(3500)) {
         $verified = Get-VerifiedGateway $state
         if ($verified -and $verified.StartTime -eq $gateway.StartTime -and -not $gateway.HasExited) {
-          Stop-Process -InputObject $gateway -Force
-          $gateway.WaitForExit(2000) | Out-Null
+          & "$env:SystemRoot\System32\taskkill.exe" /PID $verified.Id /T /F | Out-Null
+          if ($LASTEXITCODE -ne 0 -or -not $gateway.WaitForExit(2000)) { throw '无法终止网关进程树' }
+        } elseif (-not $gateway.HasExited) {
+          throw '网关进程身份不匹配，拒绝强制终止'
         }
       }
     }
@@ -77,6 +105,20 @@ try {
   }
 
   if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) { throw "未找到打包后的程序 $appExe" }
+  $gemini = Join-Path $env:USERPROFILE '.gemini'
+  if ((Test-Path -LiteralPath $gemini) -and ((Get-Item -LiteralPath $gemini -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw '凭据目录不能是重解析点'
+  }
+  $dataDir = Join-Path $gemini 'agy-desk'
+  [IO.Directory]::CreateDirectory($dataDir) | Out-Null
+  Protect-GatewayPath $dataDir -Directory -IncludeSystem
+  # The shared OAuth hard link belongs to the CLI. Do not reset its file ACL.
+  foreach ($name in 'agy-desk-pairing.json', 'agy-desk-tunnel.json', 'agy-desk-projects.json') {
+    $file = Join-Path $dataDir $name
+    if (Test-Path -LiteralPath $file) {
+      Protect-GatewayPath $file -IncludeSystem:($name -ne 'agy-desk-projects.json')
+    }
+  }
   $env:AGY_DESK_RUNTIME_FILE = $runtimeFile
   if ($gateway) {
     Confirm-Gateway $state
@@ -90,12 +132,7 @@ try {
     }
     [IO.Directory]::CreateDirectory($logsDir) | Out-Null
     # The runtime record contains a reusable administrator secret.
-    $acl = New-Object System.Security.AccessControl.DirectorySecurity
-    $acl.SetAccessRuleProtection($true, $false)
-    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-    $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
-    $acl.AddAccessRule($rule)
-    Set-Acl -LiteralPath $logsDir -AclObject $acl
+    Protect-GatewayPath $logsDir -Directory
     $bytes = New-Object byte[] 32
     $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }

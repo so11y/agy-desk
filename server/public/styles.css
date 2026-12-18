@@ -139,7 +139,6 @@ button.icon-btn:hover:not(:disabled) {
   justify-content: space-between;
 }
 
-.library-label { font-weight: 400; font-size: 11px; }
 .project-input { display: flex; gap: 6px; }
 .project-input input { font-size: 13px; min-width: 0; }
 .project-input button { flex-shrink: 0; }
@@ -824,6 +823,26 @@ body.kb-open .composer-shell { padding: 4px 10px 6px; }
   gap: 4px;
 }
 .queue-tray[hidden] { display: none; }
+body.kb-open .messages {
+  padding-block: clamp(0px, calc(var(--visible-height, 100vh) - 440px), 12px);
+}
+body.kb-open .error-banner {
+  padding-block: 4px;
+  max-height: 30px;
+  overflow-y: auto;
+}
+body.kb-open .perm-tray {
+  max-height: calc(var(--visible-height, 100vh) * .2);
+}
+body.kb-open .queue-tray {
+  max-height: 44px;
+  padding: 3px 8px;
+}
+body.kb-open .queue-head { display: none; }
+/* Reserve space for the header, error, queue and controls alongside the 20% permission tray. */
+body.kb-open .composer-card textarea {
+  max-height: clamp(26px, calc(var(--visible-height, 100vh) * .8 - 208px), 120px);
+}
 .queue-head {
   font-size: 11.5px;
   font-weight: 500;

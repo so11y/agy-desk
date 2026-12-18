@@ -272,14 +272,19 @@ function updateMessageDom(refs, m) {
 
   const lastBlock = blocks[blocks.length - 1];
   const showWorking = Boolean(m.streaming && (!lastBlock || lastBlock.type !== 'text'));
-  const terminal = JSON.stringify([m.streaming, showWorking, m.error, m.truncated]);
+  const stopped = !m.streaming && m.stopReason && m.stopReason !== 'end_turn' && !m.error;
+  const terminal = JSON.stringify([m.streaming, showWorking, m.error, m.truncated, m.stopReason]);
   if (terminal !== refs.lastSig) changed = true;
   refs.lastSig = terminal;
   refs.placeholder.style.display = showWorking ? '' : 'none';
   if (refs.meta) refs.meta.style.display = m.streaming ? 'none' : '';
-  if (m.error || m.truncated) {
+  if (m.error || m.truncated || stopped) {
+    const reason = { cancelled: '已停止', refusal: '模型拒绝继续', max_tokens: '已达回复长度上限',
+      max_turn_requests: '已达本轮请求上限' }[m.stopReason] || '回复已中止';
+    refs.errEl.className = m.error || m.truncated ? 'inline-error' : 'muted msg-meta';
     refs.errEl.style.display = '';
-    refs.errEl.textContent = m.error ? '错误: ' + m.error : '内容过长，预览已截断';
+    refs.errEl.textContent = m.error ? '错误: ' + m.error :
+      [m.truncated && '内容过长，预览已截断', stopped && reason].filter(Boolean).join(' · ');
   } else {
     refs.errEl.style.display = 'none';
   }
@@ -335,7 +340,7 @@ export function createTimeline(messages, { onConnect, copyText, showError }) {
         const empty = document.createElement('div');
         empty.className = 'empty-state';
         empty.innerHTML = isOnline
-          ? `<h2>你好，Antigravity 已就绪</h2><p>当前在独立会话库运行，点击下方模型可随时切换 Gemini / Claude 与思考强度。</p>`
+          ? `<h2>你好，Antigravity 已就绪</h2><p>点击下方模型可随时切换 Gemini / Claude 与思考强度。</p>`
           : `<h2>连接本机 Antigravity</h2><p>点击下方按钮建立 ACP 会话。</p>`;
         if (!isOnline) {
           const b = document.createElement('button');

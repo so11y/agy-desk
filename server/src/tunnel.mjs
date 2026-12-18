@@ -19,11 +19,20 @@ function readJsonFile(filePath) {
 }
 
 function writeJsonFile(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${crypto.randomUUID()}.tmp`;
+  const fd = fs.openSync(tmp, 'wx', 0o600);
   try {
-    fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
-  } catch {
-    // ignore persistence errors
+    try {
+      fs.writeFileSync(fd, JSON.stringify(data, null, 2), 'utf8');
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
   }
 }
 
@@ -39,9 +48,26 @@ function parseJsonBlock(raw) {
   }
 }
 
-export function extractDevtunnelPublicUrl(line) {
-  const matches = String(line || '').match(/https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.devtunnels\.ms(?::\d+)?/gi) || [];
-  return matches.find((u) => !/-inspect\./i.test(u) && !/:\d+$/.test(u)) || null;
+export function extractDevtunnelPublicUrl(line, port) {
+  const matches = String(line || '').match(/https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.devtunnels\.ms(?=[\s/|,)]|$)/gi) || [];
+  return matches.find(u => !/-inspect\./i.test(u) &&
+    (port == null || new URL(u).hostname.split('.')[0].endsWith(`-${port}`))) || null;
+}
+
+function hasDedicatedPort(tunnel, port) {
+  if (!Array.isArray(tunnel?.ports) || tunnel.ports.length !== 1) return false;
+  const p = tunnel.ports[0];
+  if (Number(p?.portNumber) !== port || p.protocol?.toLowerCase() !== 'http') return false;
+  // The CLI flattens options, while the service contract nests them under options.
+  return ['host', 'origin'].every(key => {
+    const flag = key === 'host' ? 'isHostHeaderUnchanged' : 'isOriginHeaderUnchanged';
+    for (const level of [p, p.options, tunnel, tunnel.options]) {
+      if (level?.[flag] != null) return level[flag] === true;
+      const header = level?.[key + 'Header'];
+      if (header != null) return String(header).toLowerCase() === 'unchanged';
+    }
+    return false;
+  });
 }
 
 export function parseDevtunnelDeviceCode(text) {
@@ -133,6 +159,7 @@ export class TunnelManager extends EventEmitter {
     this.loginChild = null;
     this.loginTimer = null;
     this.devtunnelOpSeq = 0;
+    this.authOpSeq = 0;
     this.devtunnelAuth = {
       status: 'unknown', // unknown | checking | logged_out | logging_in | logged_in | error
       loggedIn: false,
@@ -192,8 +219,9 @@ export class TunnelManager extends EventEmitter {
   }
 
   rotateToken() {
-    this.token = crypto.randomBytes(18).toString('base64url');
-    writeJsonFile(this.pairingFile, { token: this.token });
+    const candidate = crypto.randomBytes(18).toString('base64url');
+    writeJsonFile(this.pairingFile, { token: candidate });
+    this.token = candidate;
     this.tokenVersion += 1;
     this.emit('token_rotated', this.token);
     this.emitChange();
@@ -229,6 +257,7 @@ export class TunnelManager extends EventEmitter {
         parsed.pathname !== '/' || parsed.search || parsed.hash || raw.length > 1024) {
       throw new Error('请输入 http 或 https 公网根地址，不含凭据、路径、查询或片段');
     }
+    this.stopLoginOnly();
     this.stopProcessOnly();
     this.mode = 'custom_url';
     this.publicUrl = parsed.origin;
@@ -239,6 +268,7 @@ export class TunnelManager extends EventEmitter {
   }
 
   startCloudflared(cloudflaredPath) {
+    this.stopLoginOnly();
     this.stopProcessOnly();
     this.mode = 'cloudflared';
     this.publicUrl = null;
@@ -298,7 +328,9 @@ export class TunnelManager extends EventEmitter {
     return this.snapshot();
   }
 
-  async checkDevtunnelAuth(devtunnelPath) {
+  async checkDevtunnelAuth(devtunnelPath, op) {
+    if (this.loginChild) return this.devtunnelAuth;
+    op ??= ++this.authOpSeq;
     if (!devtunnelPath) {
       this.devtunnelAuth = {
         status: 'error',
@@ -312,12 +344,14 @@ export class TunnelManager extends EventEmitter {
       this.emitChange();
       return this.devtunnelAuth;
     }
-    if (this.loginChild) {
-      return this.devtunnelAuth;
-    }
     try {
-      const { stdout, stderr } = await runCommandOutput(devtunnelPath, ['user', 'show', '-j'], 12_000);
-      const parsed = parseDevtunnelUserOutput(stdout || stderr);
+      const { code, stdout, stderr } = await runCommandOutput(devtunnelPath, ['user', 'show', '-j'], 12_000);
+      if (op !== this.authOpSeq) return this.devtunnelAuth;
+      const raw = stdout || stderr;
+      const parsed = parseDevtunnelUserOutput(raw);
+      if (code !== 0 || (!parsed.loggedIn && !/not\s+logged\s+in/i.test(raw) && parseJsonBlock(raw)?.loggedIn !== false)) {
+        throw new Error('无法确认隧道登录状态');
+      }
       this.devtunnelAuth = {
         status: parsed.loggedIn ? 'logged_in' : 'logged_out',
         loggedIn: parsed.loggedIn,
@@ -328,6 +362,7 @@ export class TunnelManager extends EventEmitter {
         error: null,
       };
     } catch (err) {
+      if (op !== this.authOpSeq) return this.devtunnelAuth;
       this.devtunnelAuth = {
         status: 'error',
         loggedIn: false,
@@ -349,6 +384,8 @@ export class TunnelManager extends EventEmitter {
     if (this.loginChild) {
       return this.snapshot();
     }
+    if (this.mode === 'devtunnel') this.stop();
+    const op = ++this.authOpSeq;
     const isGitHub = provider === 'github';
     const providerLabel = isGitHub ? 'GitHub' : 'Microsoft';
     this.error = null;
@@ -388,7 +425,7 @@ export class TunnelManager extends EventEmitter {
     this.loginChild = child;
     let out = '';
     const collect = (chunk) => {
-      if (this.loginChild !== child) return;
+      if (op !== this.authOpSeq || this.loginChild !== child) return;
       out = (out + chunk).slice(-8192);
       const parsed = parseDevtunnelDeviceCode(out);
       if (parsed && (this.devtunnelAuth.userCode !== parsed.userCode || this.devtunnelAuth.verificationUrl !== parsed.verificationUrl)) {
@@ -406,13 +443,13 @@ export class TunnelManager extends EventEmitter {
     child.stderr.on('data', collect);
 
     this.loginTimer = setTimeout(() => {
-      if (this.loginChild === child) {
+      if (op === this.authOpSeq && this.loginChild === child) {
         try { child.kill(); } catch {}
       }
     }, 5 * 60_000);
 
     const finalize = async (code, errMsg) => {
-      if (this.loginChild !== child) return;
+      if (op !== this.authOpSeq || this.loginChild !== child) return;
       clearTimeout(this.loginTimer);
       this.loginTimer = null;
       this.loginChild = null;
@@ -429,7 +466,8 @@ export class TunnelManager extends EventEmitter {
         this.emitChange();
         return;
       }
-      const auth = await this.checkDevtunnelAuth(devtunnelPath);
+      const auth = await this.checkDevtunnelAuth(devtunnelPath, op);
+      if (op !== this.authOpSeq || auth.status === 'error') return;
       if (auth.loggedIn) {
         if (autoStartOnSuccess) {
           void this.launchDevtunnelHost(devtunnelPath).catch(() => {});
@@ -449,33 +487,24 @@ export class TunnelManager extends EventEmitter {
     };
 
     child.on('error', (err) => { void finalize(1, err.message); });
+    child.stdout.on('error', (err) => { void finalize(1, err.message); });
+    child.stderr.on('error', (err) => { void finalize(1, err.message); });
     child.on('exit', (code) => { void finalize(code ?? 0, null); });
     return this.snapshot();
   }
 
   async logoutDevtunnel(devtunnelPath) {
-    this.stopLoginOnly();
-    if (this.mode === 'devtunnel') {
-      this.stop();
-    }
-    if (devtunnelPath) {
-      try {
-        await runCommandOutput(devtunnelPath, ['user', 'logout', '-j'], 10_000);
-      } catch {
-        // ignore logout failure
-      }
-    }
-    try { fs.unlinkSync(this.tunnelFile); } catch {}
-    this.devtunnelAuth = {
-      status: 'logged_out',
-      loggedIn: false,
-      account: null,
-      provider: null,
-      verificationUrl: null,
-      userCode: null,
-      error: null,
-    };
-    this.emitChange();
+    if (this.mode === 'devtunnel') this.stop();
+    else this.stopLoginOnly();
+    const op = ++this.authOpSeq;
+    if (!devtunnelPath) throw new Error('未检测到内置 devtunnel.exe');
+    const { code } = await runCommandOutput(devtunnelPath, ['user', 'logout', '-j'], 10_000);
+    if (op !== this.authOpSeq) throw new Error('退出登录已取消');
+    if (code !== 0) throw new Error('隧道退出登录失败');
+    const auth = await this.checkDevtunnelAuth(devtunnelPath, op);
+    if (op !== this.authOpSeq) throw new Error('退出登录已取消');
+    if (auth.status !== 'logged_out') throw new Error(auth.error || '隧道仍处于登录状态');
+    fs.rmSync(this.tunnelFile, { force: true });
     return this.snapshot();
   }
 
@@ -489,7 +518,11 @@ export class TunnelManager extends EventEmitter {
     if (this.loginChild) {
       return this.snapshot();
     }
-    const auth = await this.checkDevtunnelAuth(devtunnelPath);
+    if (this.mode === 'devtunnel') this.stop();
+    const op = ++this.authOpSeq;
+    const auth = await this.checkDevtunnelAuth(devtunnelPath, op);
+    if (op !== this.authOpSeq) return this.snapshot();
+    if (auth.status === 'error') throw new Error(auth.error);
     if (!auth.loggedIn) {
       return this.loginDevtunnel(devtunnelPath, { provider, autoStartOnSuccess: true });
     }
@@ -509,79 +542,67 @@ export class TunnelManager extends EventEmitter {
     return hasAnonymous ? t : null;
   }
 
-  async ensurePersistentDevtunnel(devtunnelPath) {
-    const account = this.devtunnelAuth.account || null;
-    let tunnel = null;
-
-    // 1. Reuse saved tunnelId if it belongs to the same account and still exists.
+  async ensurePersistentDevtunnel(devtunnelPath, op = this.devtunnelOpSeq) {
+    const { account, provider } = this.devtunnelAuth;
+    if (!account) throw new Error('无法确认当前隧道账号');
+    const label = `agy-desk-p${this.port}`;
     const saved = readJsonFile(this.tunnelFile);
-    if (saved?.tunnelId && (!account || !saved.account || saved.account === account)) {
-      tunnel = await this.showDevtunnel(devtunnelPath, saved.tunnelId);
+    const checkCurrent = () => {
+      if (op !== this.devtunnelOpSeq || account !== this.devtunnelAuth.account ||
+          provider !== this.devtunnelAuth.provider) throw new Error('隧道操作已取消');
+    };
+
+    // A public tunnel may be readable by ID even after an account switch.
+    // Only consider tunnels listed by the signed-in account.
+    const result = await runCommandOutput(devtunnelPath, ['list', '-j']);
+    checkCurrent();
+    const list = parseJsonBlock(result.stdout)?.tunnels;
+    if (result.code !== 0 || !Array.isArray(list)) throw new Error('无法获取当前账号的隧道列表');
+    const candidates = list.filter(t => t.tunnelId && Array.isArray(t.labels) && t.labels.includes(label) &&
+      (t.tunnelId !== saved?.tunnelId || (saved.account === account && saved.provider === provider &&
+        saved.port === this.port)));
+    candidates.sort((a, b) => Number(b.tunnelId === saved?.tunnelId) - Number(a.tunnelId === saved?.tunnelId));
+    let tunnel;
+    for (const candidate of candidates) {
+      const found = await this.showDevtunnel(devtunnelPath, candidate.tunnelId);
+      checkCurrent();
+      if (found?.tunnelId === candidate.tunnelId && hasDedicatedPort(found, this.port)) {
+        tunnel = found;
+        break;
+      }
     }
 
-    // 2. Otherwise look for an existing 'agy-desk' labeled tunnel on this account.
     if (!tunnel) {
-      const { code, stdout } = await runCommandOutput(devtunnelPath, ['list', '-j'], 15_000);
-      if (code === 0) {
-        const list = parseJsonBlock(stdout)?.tunnels || [];
-        const match = list.find((t) => Array.isArray(t.labels) && t.labels.includes('agy-desk'));
-        if (match?.tunnelId) {
-          tunnel = await this.showDevtunnel(devtunnelPath, match.tunnelId);
-        }
-      }
-    }
-
-    // 3. Create a persistent 30-day anonymous tunnel once.
-    if (!tunnel) {
-      const { code, stdout, stderr } = await runCommandOutput(devtunnelPath, [
-        'create',
-        '--allow-anonymous',
-        '--expiration', '30d',
-        '--host-header', 'unchanged',
-        '--origin-header', 'unchanged',
-        '-l', 'agy-desk',
-        '-j',
+      const headers = ['--host-header', 'unchanged', '--origin-header', 'unchanged'];
+      const created = await runCommandOutput(devtunnelPath, [
+        'create', '--allow-anonymous', '--expiration', '30d', ...headers, '-l', label, '-j',
       ], 20_000);
-      const created = parseJsonBlock(stdout)?.tunnel;
-      if (code !== 0 || !created?.tunnelId) {
-        throw new Error((stderr || stdout || '创建固定公网隧道失败').trim().slice(0, 200));
-      }
-      tunnel = created;
-    }
-
-    const tunnelId = tunnel.tunnelId;
-    const existingPort = (tunnel.ports || []).find((p) => Number(p.portNumber) === Number(this.port));
-    let portUri = existingPort?.portUri ? extractDevtunnelPublicUrl(existingPort.portUri) : null;
-
-    if (!existingPort) {
-      const { code, stdout, stderr } = await runCommandOutput(devtunnelPath, [
-        'port', 'create', tunnelId,
-        '-p', String(this.port),
-        '--protocol', 'http',
-        '--host-header', 'unchanged',
-        '--origin-header', 'unchanged',
-        '-j',
+      checkCurrent();
+      const tunnelId = parseJsonBlock(created.stdout)?.tunnel?.tunnelId;
+      if (created.code !== 0 || !tunnelId) throw new Error('创建固定公网隧道失败');
+      const port = await runCommandOutput(devtunnelPath, [
+        'port', 'create', tunnelId, '-p', String(this.port), '--protocol', 'http', ...headers, '-j',
       ], 20_000);
-      if (code !== 0 && !/already\s+exists/i.test(stderr + stdout)) {
-        throw new Error((stderr || stdout || '配置隧道端口失败').trim().slice(0, 200));
-      }
-      const createdPort = parseJsonBlock(stdout)?.port;
-      if (createdPort?.portUri) {
-        portUri = extractDevtunnelPublicUrl(createdPort.portUri);
-      } else {
-        const refreshed = await this.showDevtunnel(devtunnelPath, tunnelId);
-        const matchPort = (refreshed?.ports || []).find((p) => Number(p.portNumber) === Number(this.port));
-        if (matchPort?.portUri) portUri = extractDevtunnelPublicUrl(matchPort.portUri);
+      checkCurrent();
+      if (port.code !== 0) throw new Error('配置隧道端口失败');
+      tunnel = await this.showDevtunnel(devtunnelPath, tunnelId);
+      checkCurrent();
+      if (tunnel?.tunnelId !== tunnelId || !hasDedicatedPort(tunnel, this.port)) {
+        throw new Error('无法确认隧道端口和请求头配置');
       }
     }
 
-    writeJsonFile(this.tunnelFile, { tunnelId, account, port: this.port, portUri });
+    const { tunnelId } = tunnel;
+    const portUri = extractDevtunnelPublicUrl(tunnel.ports[0].portUri, this.port);
+    writeJsonFile(this.tunnelFile, { tunnelId, account, provider, port: this.port, portUri });
     return { tunnelId, portUri };
   }
 
   async launchDevtunnelHost(devtunnelPath) {
+    this.stopLoginOnly();
     this.stopProcessOnly();
-    const op = ++this.devtunnelOpSeq;
+    const op = this.devtunnelOpSeq;
+    const authOp = this.authOpSeq;
     this.mode = 'devtunnel';
     this.publicUrl = null;
     this.error = null;
@@ -590,7 +611,7 @@ export class TunnelManager extends EventEmitter {
 
     let persistent;
     try {
-      persistent = await this.ensurePersistentDevtunnel(devtunnelPath);
+      persistent = await this.ensurePersistentDevtunnel(devtunnelPath, op);
     } catch (err) {
       if (op !== this.devtunnelOpSeq) return this.snapshot();
       this.mode = 'lan';
@@ -603,7 +624,7 @@ export class TunnelManager extends EventEmitter {
 
     let child;
     const finish = (error) => {
-      if (this.child !== child) return;
+      if (op !== this.devtunnelOpSeq || this.child !== child) return;
       this.stopProcessOnly();
       this.publicUrl = null;
       this.error = error;
@@ -629,7 +650,8 @@ export class TunnelManager extends EventEmitter {
     let authExpired = false;
     child.on('error', err => finish(err.message));
     child.on('exit', code => {
-      if (authExpired) {
+      if (op !== this.devtunnelOpSeq || this.child !== child) return;
+      if (authExpired && authOp === this.authOpSeq) {
         this.devtunnelAuth = {
           status: 'logged_out',
           loggedIn: false,
@@ -648,14 +670,14 @@ export class TunnelManager extends EventEmitter {
     for (const stream of [child.stdout, child.stderr]) {
       let tail = '';
       const record = (line) => {
-        if (this.child !== child || !line.trim()) return;
+        if (op !== this.devtunnelOpSeq || this.child !== child || !line.trim()) return;
         const clean = line.trim().slice(0, 1024);
         this.logs.push(clean);
         if (this.logs.length > 30) this.logs.shift();
         if (/not\s+logged\s+in|unauthorized|login\s+required/i.test(clean)) {
           authExpired = true;
         }
-        const url = extractDevtunnelPublicUrl(clean) ||
+        const url = extractDevtunnelPublicUrl(clean, this.port) ||
           (/ready\s+to\s+accept\s+connections/i.test(clean) ? persistent.portUri : null);
         if (url && this.publicUrl !== url) {
           this.publicUrl = url;
@@ -677,12 +699,16 @@ export class TunnelManager extends EventEmitter {
   }
 
   stopLoginOnly() {
+    ++this.authOpSeq;
     clearTimeout(this.loginTimer);
     this.loginTimer = null;
     const loginChild = this.loginChild;
     this.loginChild = null;
     if (loginChild && loginChild.exitCode == null) {
       try { loginChild.kill(); } catch {}
+    }
+    if (this.devtunnelAuth.status === 'logging_in') {
+      this.devtunnelAuth = { ...this.devtunnelAuth, status: 'logged_out', verificationUrl: null, userCode: null };
     }
   }
 
@@ -703,14 +729,6 @@ export class TunnelManager extends EventEmitter {
     this.status = 'idle';
     this.publicUrl = null;
     this.error = null;
-    if (this.devtunnelAuth.status === 'logging_in') {
-      this.devtunnelAuth = {
-        ...this.devtunnelAuth,
-        status: 'logged_out',
-        verificationUrl: null,
-        userCode: null,
-      };
-    }
     this.emitChange();
     return this.snapshot();
   }

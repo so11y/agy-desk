@@ -49,6 +49,8 @@ let reconnectTimer = null;
 let gatewayOnline = true;
 let checkingOnline = false;
 let submitting = false;
+let authGen = 0;
+const pendingRequests = new Set();
 
 const timeline = createTimeline(els.messages, { onConnect: doConnect, copyText: copyTextReliable, showError });
 let lastSidebarKey = '';
@@ -183,7 +185,9 @@ async function copyTextReliable(text) {
 }
 
 async function api(path, body) {
+  const generation = authGen;
   const controller = new AbortController();
+  pendingRequests.add(controller);
   const timer = setTimeout(() => controller.abort(), path === '/api/state' ? 8000 : 65000);
   try {
     const res = await fetch(path, {
@@ -192,11 +196,13 @@ async function api(path, body) {
       headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    if (res.status === 401) {
+    if (generation !== authGen) return;
+    if (res.status === 401 && path !== '/api/auth/pair') {
       requirePairing();
-      throw new Error('未认证');
+      return;
     }
     const data = await res.json();
+    if (generation !== authGen) return;
     if (!res.ok || data.ok === false) {
       throw new Error(data.error || `请求失败 (${res.status})`);
     }
@@ -204,7 +210,10 @@ async function api(path, body) {
       acceptSnapshot(data.snapshot);
     }
     return data;
+  } catch (err) {
+    if (generation === authGen) throw err;
   } finally {
+    pendingRequests.delete(controller);
     clearTimeout(timer);
   }
 }
@@ -488,7 +497,6 @@ function render() {
   const tags = [];
   if (agy.tier?.name) tags.push(`<span class="badge ok">${escapeHtml(agy.tier.name)}</span>`);
   tags.push(`<span class="badge">${gatewayOnline ? (isOnline ? 'agy 在线' : 'agy 未连接') : '网关离线'}</span>`);
-  tags.push('<span class="badge">独立库 agy-desk</span>');
   els.accountTags.innerHTML = tags.join('');
 
   if (!gatewayOnline) {
@@ -551,7 +559,7 @@ async function doSend() {
   submitting = true;
   updateSendButton();
   try {
-    await api('/api/chat/prompt', { text });
+    if (!await api('/api/chat/prompt', { text, sessionId: snapshot.agy.sessionId })) return;
     if (els.promptInput.value === draft) {
       els.promptInput.value = '';
       els.promptInput.style.height = 'auto';
@@ -579,7 +587,7 @@ els.applyCwdBtn.onclick = async () => {
 
 els.stopBtn.onclick = () => {
   if (gatewayOnline && snapshot?.agy.status === 'busy') {
-    api('/api/chat/cancel', {}).catch(e => showError(e.message));
+    api('/api/chat/cancel', { turnId: snapshot.agy.activeTurnId }).catch(e => showError(e.message));
   }
 };
 els.sendBtn.onclick = () => {
@@ -602,17 +610,8 @@ els.pairBtn.onclick = async () => {
   if (!token) return;
   els.authErr.hidden = true;
   try {
-    const res = await fetch('/api/auth/pair', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) {
-      els.authErr.textContent = data.error || '验证失败';
-      els.authErr.hidden = false;
-      return;
-    }
+    if (!await api('/api/auth/pair', { token })) return;
+    ++authGen;
     authRequired = false;
     els.tokenInput.value = '';
     els.authOverlay.classList.remove('show');
@@ -641,6 +640,8 @@ function retireSocket() {
 }
 
 function requirePairing() {
+  ++authGen;
+  for (const controller of pendingRequests) controller.abort();
   authRequired = true;
   clearTimeout(reconnectTimer);
   retireSocket();
@@ -715,7 +716,7 @@ async function checkOnlineAndSync(forceReconnect = false) {
   const previous = snapshot;
   try {
     const res = await api('/api/state');
-    if (authRequired) return;
+    if (!res || authRequired) return;
     gatewayOnline = true;
     if (snapshot === previous || snapshot?.instanceId === res.snapshot.instanceId) {
       if (snapshot && snapshot.instanceId !== res.snapshot.instanceId) retireSocket();

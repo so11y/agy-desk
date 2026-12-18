@@ -108,7 +108,7 @@ function App() {
     try {
       const win = currentWindow();
       win.set({ title: "Agy Desk · 远程连接器" });
-      win.setBounds({ size: { width: 820, height: 660 } });
+      win.setBounds({ size: { width: 820, height: 640 } });
     } catch {
       // Ignore in headless test runner
     }
@@ -394,7 +394,7 @@ function App() {
           ) : null}
           <View class="rounded-full bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-1">
             <Text class="text-xs text-[#5C6472]">
-              已连手机：{snapshot()?.clients.remote ?? 0}
+              已连接设备：{snapshot()?.clients.remote ?? 0}
             </Text>
           </View>
         </View>
@@ -407,12 +407,12 @@ function App() {
       ) : null}
 
       {/* Main Two-Column Control Console */}
-      <Scroll class="flex-1 p-5">
-        <View class="flex-row gap-5 items-start">
-          {/* Left Column: Agents + Workspace + Model Defaults */}
+      <Scroll class="flex-1">
+        <View class="p-5 flex-row gap-5 items-stretch">
+          {/* Left Column: Agents + Workspace */}
           <View class="flex-1 flex-col gap-4">
             {/* Agents Card */}
-            <View class="rounded-2xl bg-white border border-[#E6E8EE] p-4 flex-col gap-3">
+            <View class="flex-1 rounded-2xl bg-white border border-[#E6E8EE] p-4 flex-col justify-between gap-3">
               <Text class="text-xs font-semibold text-[#8C94A3]">
                 1. 启动本机智能体
               </Text>
@@ -440,9 +440,7 @@ function App() {
                   </Text>
                 </View>
                 <Text class="text-xs text-[#8C94A3]">
-                  {agyAgent()?.path
-                    ? `${agyAgent()?.path}（独立会话库：agy-desk）`
-                    : "未在 PATH 中检测到 agy.exe"}
+                  {agyAgent()?.path || "未在 PATH 中检测到 agy.exe"}
                 </Text>
                 <Button
                   disabled={
@@ -553,49 +551,51 @@ function App() {
           </View>
 
           {/* Right Column: QR Code + Tunnel Center */}
-          <View class="w-[340px] rounded-2xl bg-white border border-[#E6E8EE] p-4 flex-col gap-3.5">
-            <View class="flex-row items-center justify-between">
-              <Text class="text-xs font-semibold text-[#8C94A3]">
-                手机扫码连接（网页版对话）
-              </Text>
-              <Text class="text-xs text-[#2563EB]">
-                {tunnelState()?.publicUrl ? "公网隧道" : "局域网"}
-              </Text>
-            </View>
-
-            {qrSrc() ? (
-              <View class="items-center justify-center bg-white border border-[#E6E8EE] rounded-xl p-2.5 self-center">
-                <Image src={qrSrc()} class="w-[184px] h-[184px]" />
-              </View>
-            ) : (
-              <View class="w-[184px] h-[184px] bg-[#F4F6F9] rounded-xl items-center justify-center self-center">
-                <Text class="text-xs text-[#8C94A3]">等待网关就绪</Text>
-              </View>
-            )}
-
-            <View class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2">
-              <Text class="text-xs text-[#5C6472]">
-                {tunnelState()?.pairingUrl ?? "等待生成链接..."}
-              </Text>
-            </View>
-
-            <View class="flex-row gap-2">
-              <Button
-                disabled={!tunnelState()}
-                onPress={onCopyUrl}
-                class="flex-1 rounded-xl bg-[#1F2329] px-3 py-2 items-center disabled:opacity-45"
-              >
-                <Text class="text-xs font-medium text-white">复制配对链接</Text>
-              </Button>
-              <Button
-                disabled={!tunnelState()}
-                onPress={onOpenBrowser}
-                class="flex-1 rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-2 items-center disabled:opacity-45"
-              >
-                <Text class="text-xs font-medium text-[#1F2329]">
-                  浏览器打开
+          <View class="w-[340px] rounded-2xl bg-white border border-[#E6E8EE] p-4 flex-col justify-between gap-3.5">
+            <View class="flex-col gap-3">
+              <View class="flex-row items-center justify-between">
+                <Text class="text-xs font-semibold text-[#8C94A3]">
+                  手机扫码连接（网页版对话）
                 </Text>
-              </Button>
+                <Text class="text-xs text-[#2563EB]">
+                  {tunnelState()?.publicUrl ? "公网隧道" : "局域网"}
+                </Text>
+              </View>
+
+              {qrSrc() ? (
+                <View class="items-center justify-center bg-white border border-[#E6E8EE] rounded-xl p-2.5 self-center">
+                  <Image src={qrSrc()} class="w-[184px] h-[184px]" />
+                </View>
+              ) : (
+                <View class="w-[184px] h-[184px] bg-[#F4F6F9] rounded-xl items-center justify-center self-center">
+                  <Text class="text-xs text-[#8C94A3]">等待网关就绪</Text>
+                </View>
+              )}
+
+              <View class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2">
+                <Text class="text-xs text-[#5C6472]">
+                  {tunnelState()?.pairingUrl ?? "等待生成链接..."}
+                </Text>
+              </View>
+
+              <View class="flex-row gap-2">
+                <Button
+                  disabled={!tunnelState()}
+                  onPress={onCopyUrl}
+                  class="flex-1 rounded-xl bg-[#1F2329] px-3 py-2 items-center disabled:opacity-45"
+                >
+                  <Text class="text-xs font-medium text-white">复制配对链接</Text>
+                </Button>
+                <Button
+                  disabled={!tunnelState()}
+                  onPress={onOpenBrowser}
+                  class="flex-1 rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-2 items-center disabled:opacity-45"
+                >
+                  <Text class="text-xs font-medium text-[#1F2329]">
+                    浏览器打开
+                  </Text>
+                </Button>
+              </View>
             </View>
 
             {/* Tunnel Controls */}
@@ -730,7 +730,7 @@ function App() {
                 onPress={onRotatePairing}
                 class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
               >
-                <Text class="text-xs text-[#5C6472]">刷新码 / 踢手机</Text>
+                <Text class="text-xs text-[#5C6472]">刷新码 / 踢设备</Text>
               </Button>
             </View>
           </View>

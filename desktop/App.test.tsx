@@ -43,3 +43,46 @@ test("loads the pairing image through the authenticated JSON endpoint", async ()
   expect(app.texts()).toContain("GitHub 登录开启");
   expect(app.texts()).toContain("微软登录开启");
 });
+
+test("aligns left and right columns evenly when logged in", async () => {
+  const snapshot = {
+    instanceId: "test", revision: 1,
+    agents: [
+      { id: "agy", name: "Antigravity", cli: "agy", protocol: "ACP v1", found: true, path: "C:\\Users\\Administrator\\AppData\\Local\\agy\\bin\\agy.exe", enabled: true, disabledReason: null },
+      { id: "codex", name: "Codex", cli: "codex", protocol: "App Server", found: true, path: "C:\\Users\\Administrator\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin\\codex.exe", enabled: false, disabledReason: "暂未启用" },
+    ],
+    tunnelTools: { devtunnel: "E:\\agy-desk\\bin\\devtunnel.exe" },
+    agy: { status: "connected", cwd: "D:\\code\\test\\fulate", pendingPermissions: [] },
+    tunnel: {
+      mode: "devtunnel", status: "running",
+      publicUrl: "https://example-3188.invalid",
+      pairingUrl: "https://example-3188.invalid/?token=synthetic-pairing-token-0000",
+      tokenVersion: 1,
+      devtunnelAuth: { status: "logged_in", loggedIn: true, account: "user", provider: "GitHub", error: null },
+    },
+    clients: { total: 1, remote: 1 },
+  };
+  const app = await open("./App.tsx", {
+    width: 820, height: 660,
+    network: {
+      "GET http://127.0.0.1:*/api/state": { body: { ok: true, snapshot } },
+      "GET http://127.0.0.1:*/api/qr": {
+        body: {
+          ok: true,
+          dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+        },
+      },
+    },
+  });
+  const tree = app.layoutTree();
+  const root = tree[0];
+  const header = root.children[0];
+  const scroll = root.children[1];
+  const grid = scroll.children[0];
+  const leftCol = grid.children[0];
+  const rightCol = grid.children[1];
+  const lr = leftCol.frame;
+  const rr = rightCol.frame;
+  expect(Math.abs((lr.y + lr.height) - (rr.y + rr.height))).toBeLessThanOrEqual(1);
+  expect(header.frame.height + grid.frame.height).toBeLessThanOrEqual(610);
+});

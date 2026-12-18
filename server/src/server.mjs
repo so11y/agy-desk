@@ -253,12 +253,12 @@ const server = http.createServer(async (req, res) => {
     } else if (pathname === '/api/projects/remove') {
       hub.removeProject(body.cwd);
     } else if (pathname === '/api/chat/prompt') {
-      hub.sendPrompt(body.text).catch(() => {}); // Runtime failures appear in the assistant message.
+      hub.sendPrompt(body.text, body.sessionId).catch(() => {}); // Runtime failures appear in the assistant message.
       return sendJson(res, 202, { ok: true, snapshot: admin ? buildDesktopSnapshot() : buildRemoteSnapshot() });
     } else if (pathname === '/api/chat/queue/remove') {
-      hub.removeQueuedPrompt(body.id);
+      if (!hub.removeQueuedPrompt(body.id)) fail(404, '排队消息已执行或不存在');
     } else if (pathname === '/api/chat/cancel') {
-      await hub.cancelTurn();
+      await hub.cancelTurn(body.turnId);
     } else if (/^\/api\/permissions\/[^/]+$/.test(pathname)) {
       if (!hub.resolvePermission(pathname.split('/').pop(), body.optionId ?? null)) fail(404, '审批已失效');
     } else if (pathname === '/api/tunnel/devtunnel/start') {
