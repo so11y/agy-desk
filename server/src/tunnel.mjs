@@ -13,7 +13,7 @@ export function extractDevtunnelPublicUrl(line) {
 export function parseDevtunnelDeviceCode(text) {
   const str = String(text || '');
   const url = str.match(/https:\/\/[^\s]+(?:device|devicelogin)[^\s]*/i)?.[0]?.replace(/[.,;]+$/, '') || null;
-  const code = str.match(/enter\s+the\s+code\s+([A-Z0-9-]{4,20})/i)?.[1] || null;
+  const code = str.match(/enter\s+the\s+code[:\s]+([A-Z0-9-]{4,20})/i)?.[1] || null;
   return url && code ? { verificationUrl: url, userCode: code } : null;
 }
 
@@ -293,19 +293,21 @@ export class TunnelManager extends EventEmitter {
     return this.devtunnelAuth;
   }
 
-  loginDevtunnelMicrosoft(devtunnelPath, { autoStartOnSuccess = false } = {}) {
+  loginDevtunnel(devtunnelPath, { provider = 'microsoft', autoStartOnSuccess = false } = {}) {
     if (!devtunnelPath) {
       throw new Error('未检测到内置 devtunnel.exe');
     }
     if (this.loginChild) {
       return this.snapshot();
     }
+    const isGitHub = provider === 'github';
+    const providerLabel = isGitHub ? 'GitHub' : 'Microsoft';
     this.error = null;
     this.devtunnelAuth = {
       status: 'logging_in',
       loggedIn: false,
       account: null,
-      provider: 'Microsoft',
+      provider: providerLabel,
       verificationUrl: null,
       userCode: null,
       error: null,
@@ -314,7 +316,7 @@ export class TunnelManager extends EventEmitter {
 
     let child;
     try {
-      child = spawn(devtunnelPath, ['user', 'login', '--entra', '-d'], {
+      child = spawn(devtunnelPath, ['user', 'login', isGitHub ? '--github' : '--entra', '-d'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,
@@ -391,7 +393,7 @@ export class TunnelManager extends EventEmitter {
           provider: null,
           verificationUrl: null,
           userCode: null,
-          error: code ? '微软账号登录未完成或已取消，请重试' : null,
+          error: code ? `${isGitHub ? 'GitHub' : '微软'}账号登录未完成或已取消，请重试` : null,
         };
         this.emitChange();
       }
@@ -427,7 +429,7 @@ export class TunnelManager extends EventEmitter {
     return this.snapshot();
   }
 
-  async startDevtunnel(devtunnelPath) {
+  async startDevtunnel(devtunnelPath, { provider = 'microsoft' } = {}) {
     if (!devtunnelPath) {
       this.status = 'error';
       this.error = '未检测到内置 devtunnel.exe';
@@ -439,7 +441,7 @@ export class TunnelManager extends EventEmitter {
     }
     const auth = await this.checkDevtunnelAuth(devtunnelPath);
     if (!auth.loggedIn) {
-      return this.loginDevtunnelMicrosoft(devtunnelPath, { autoStartOnSuccess: true });
+      return this.loginDevtunnel(devtunnelPath, { provider, autoStartOnSuccess: true });
     }
     return this.launchDevtunnelHost(devtunnelPath);
   }

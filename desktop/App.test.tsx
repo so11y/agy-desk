@@ -40,5 +40,6 @@ test("loads the pairing image through the authenticated JSON endpoint", async ()
     return nodes.some(node => node.type === "image" || hasImage(node.children));
   }
   expect(hasImage(app.layoutTree())).toBe(true);
-  expect(app.texts()).toContain("登录微软账号并开启隧道");
+  expect(app.texts()).toContain("GitHub 登录开启");
+  expect(app.texts()).toContain("微软登录开启");
 });

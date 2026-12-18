@@ -239,9 +239,11 @@ const server = http.createServer(async (req, res) => {
     } else if (/^\/api\/permissions\/[^/]+$/.test(pathname)) {
       if (!hub.resolvePermission(pathname.split('/').pop(), body.optionId ?? null)) fail(404, '审批已失效');
     } else if (pathname === '/api/tunnel/devtunnel/start') {
-      await tunnel.startDevtunnel(discoverAgents(true).tunnelTools.devtunnel);
+      const provider = body.provider === 'github' ? 'github' : 'microsoft';
+      await tunnel.startDevtunnel(discoverAgents(true).tunnelTools.devtunnel, { provider });
     } else if (pathname === '/api/tunnel/devtunnel/login') {
-      tunnel.loginDevtunnelMicrosoft(discoverAgents(true).tunnelTools.devtunnel, { autoStartOnSuccess: Boolean(body.autoStart) });
+      const provider = body.provider === 'github' ? 'github' : 'microsoft';
+      tunnel.loginDevtunnel(discoverAgents(true).tunnelTools.devtunnel, { provider, autoStartOnSuccess: Boolean(body.autoStart) });
     } else if (pathname === '/api/tunnel/devtunnel/logout') {
       await tunnel.logoutDevtunnel(discoverAgents(true).tunnelTools.devtunnel);
     } else if (pathname === '/api/tunnel/cloudflared') {
