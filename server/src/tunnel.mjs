@@ -1,9 +1,60 @@
 import os from 'node:os';
 import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { childEnvironment } from './discovery.mjs';
 import QRCode from 'qrcode';
+
+export function extractDevtunnelPublicUrl(line) {
+  const matches = String(line || '').match(/https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.devtunnels\.ms(?::\d+)?/gi) || [];
+  return matches.find((u) => !/-inspect\./i.test(u) && !/:\d+$/.test(u)) || null;
+}
+
+export function parseDevtunnelUserOutput(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return { loggedIn: false, account: null, provider: null };
+  try {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      const json = JSON.parse(text.slice(start, end + 1));
+      const statusStr = String(json.status || '');
+      const notLoggedIn = /not\s+logged\s+in/i.test(statusStr);
+      const account =
+        json.username || json.userName || json.account || json.user || json.email ||
+        statusStr.match(/logged\s+in\s+as\s+([^\s]+)\s+using/i)?.[1] || null;
+      const provider =
+        json.provider || json.accountType ||
+        statusStr.match(/using\s+([^.\s]+)/i)?.[1] || null;
+      const loggedIn = !notLoggedIn && Boolean(account || /logged\s+in/i.test(statusStr));
+      return { loggedIn, account: loggedIn ? account : null, provider: loggedIn ? provider : null };
+    }
+  } catch {
+    // fall through to text parsing
+  }
+  if (/not\s+logged\s+in/i.test(text)) {
+    return { loggedIn: false, account: null, provider: null };
+  }
+  const m = text.match(/logged\s+in\s+as\s+([^\s]+)(?:\s+using\s+([^.\r\n]+))?/i);
+  if (m) {
+    return { loggedIn: true, account: m[1] || null, provider: m[2]?.trim() || null };
+  }
+  return { loggedIn: false, account: null, provider: null };
+}
+
+function runCommandOutput(file, args, timeout = 15_000) {
+  return new Promise((resolve, reject) => {
+    execFile(file, args, {
+      windowsHide: true,
+      timeout,
+      maxBuffer: 1024 * 1024,
+      env: childEnvironment(),
+    }, (err, stdout, stderr) => {
+      if (err && !stdout && !stderr) return reject(err);
+      resolve({ code: err ? (err.code ?? 1) : 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
+    });
+  });
+}
 
 function detectLanIp() {
   const nets = os.networkInterfaces();
@@ -29,12 +80,21 @@ export class TunnelManager extends EventEmitter {
     this.port = port;
     this.token = crypto.randomBytes(18).toString('base64url');
     this.tokenVersion = 1;
-    this.mode = 'lan'; // lan | cloudflared | custom_url
+    this.mode = 'lan'; // lan | devtunnel | cloudflared | custom_url
     this.status = 'idle'; // idle | starting | running | error
     this.publicUrl = null;
     this.error = null;
     this.logs = [];
     this.child = null;
+    this.loginChild = null;
+    this.loginTimer = null;
+    this.devtunnelAuth = {
+      status: 'unknown', // unknown | checking | logged_out | logging_in | logged_in | error
+      loggedIn: false,
+      account: null,
+      provider: null,
+      error: null,
+    };
   }
 
   getLanBaseUrl() {
@@ -66,6 +126,7 @@ export class TunnelManager extends EventEmitter {
       tokenVersion: this.tokenVersion,
       error: this.error,
       logs: this.logs.slice(-8),
+      devtunnelAuth: { ...this.devtunnelAuth },
     };
   }
 
@@ -179,6 +240,272 @@ export class TunnelManager extends EventEmitter {
     return this.snapshot();
   }
 
+  async checkDevtunnelAuth(devtunnelPath) {
+    if (!devtunnelPath) {
+      this.devtunnelAuth = {
+        status: 'error',
+        loggedIn: false,
+        account: null,
+        provider: null,
+        error: '未检测到内置 devtunnel.exe',
+      };
+      this.emitChange();
+      return this.devtunnelAuth;
+    }
+    if (this.loginChild) {
+      return this.devtunnelAuth;
+    }
+    try {
+      const { stdout, stderr } = await runCommandOutput(devtunnelPath, ['user', 'show', '-j'], 12_000);
+      const parsed = parseDevtunnelUserOutput(stdout || stderr);
+      this.devtunnelAuth = {
+        status: parsed.loggedIn ? 'logged_in' : 'logged_out',
+        loggedIn: parsed.loggedIn,
+        account: parsed.account,
+        provider: parsed.provider,
+        error: null,
+      };
+    } catch (err) {
+      this.devtunnelAuth = {
+        status: 'error',
+        loggedIn: false,
+        account: null,
+        provider: null,
+        error: err.message,
+      };
+    }
+    this.emitChange();
+    return this.devtunnelAuth;
+  }
+
+  loginDevtunnelMicrosoft(devtunnelPath, { autoStartOnSuccess = false } = {}) {
+    if (!devtunnelPath) {
+      throw new Error('未检测到内置 devtunnel.exe');
+    }
+    if (this.loginChild) {
+      return this.snapshot();
+    }
+    this.error = null;
+    this.devtunnelAuth = {
+      status: 'logging_in',
+      loggedIn: false,
+      account: null,
+      provider: 'Microsoft',
+      error: null,
+    };
+    this.emitChange();
+
+    let child;
+    try {
+      child = spawn(devtunnelPath, ['user', 'login', '--entra', '--use-browser-auth', '-j'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        shell: false,
+        env: childEnvironment(),
+      });
+    } catch (err) {
+      this.devtunnelAuth = {
+        status: 'error',
+        loggedIn: false,
+        account: null,
+        provider: null,
+        error: err.message,
+      };
+      this.emitChange();
+      throw err;
+    }
+
+    this.loginChild = child;
+    let out = '';
+    const collect = (chunk) => {
+      out = (out + chunk).slice(-8192);
+    };
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', collect);
+    child.stderr.on('data', collect);
+
+    this.loginTimer = setTimeout(() => {
+      if (this.loginChild === child) {
+        try { child.kill(); } catch {}
+      }
+    }, 3 * 60_000);
+
+    const finalize = async (code, errMsg) => {
+      if (this.loginChild !== child) return;
+      clearTimeout(this.loginTimer);
+      this.loginTimer = null;
+      this.loginChild = null;
+      if (errMsg) {
+        this.devtunnelAuth = {
+          status: 'error',
+          loggedIn: false,
+          account: null,
+          provider: null,
+          error: errMsg,
+        };
+        this.emitChange();
+        return;
+      }
+      const auth = await this.checkDevtunnelAuth(devtunnelPath);
+      if (auth.loggedIn) {
+        if (autoStartOnSuccess) {
+          this.launchDevtunnelHost(devtunnelPath);
+        }
+      } else {
+        this.devtunnelAuth = {
+          status: 'logged_out',
+          loggedIn: false,
+          account: null,
+          provider: null,
+          error: code ? '微软账号登录未完成或已取消，请重试' : null,
+        };
+        this.emitChange();
+      }
+    };
+
+    child.on('error', (err) => { void finalize(1, err.message); });
+    child.on('exit', (code) => { void finalize(code ?? 0, null); });
+    return this.snapshot();
+  }
+
+  async logoutDevtunnel(devtunnelPath) {
+    this.stopLoginOnly();
+    if (this.mode === 'devtunnel') {
+      this.stop();
+    }
+    if (devtunnelPath) {
+      try {
+        await runCommandOutput(devtunnelPath, ['user', 'logout', '-j'], 10_000);
+      } catch {
+        // ignore logout failure
+      }
+    }
+    this.devtunnelAuth = {
+      status: 'logged_out',
+      loggedIn: false,
+      account: null,
+      provider: null,
+      error: null,
+    };
+    this.emitChange();
+    return this.snapshot();
+  }
+
+  async startDevtunnel(devtunnelPath) {
+    if (!devtunnelPath) {
+      this.status = 'error';
+      this.error = '未检测到内置 devtunnel.exe';
+      this.emitChange();
+      throw new Error(this.error);
+    }
+    if (this.loginChild) {
+      return this.snapshot();
+    }
+    const auth = await this.checkDevtunnelAuth(devtunnelPath);
+    if (!auth.loggedIn) {
+      return this.loginDevtunnelMicrosoft(devtunnelPath, { autoStartOnSuccess: true });
+    }
+    return this.launchDevtunnelHost(devtunnelPath);
+  }
+
+  launchDevtunnelHost(devtunnelPath) {
+    this.stopProcessOnly();
+    this.mode = 'devtunnel';
+    this.publicUrl = null;
+    this.error = null;
+    this.status = 'starting';
+    this.emitChange();
+
+    let child;
+    const finish = (error) => {
+      if (this.child !== child) return;
+      this.stopProcessOnly();
+      this.publicUrl = null;
+      this.error = error;
+      this.status = error ? 'error' : 'idle';
+      if (!error) this.mode = 'lan';
+      this.emitChange();
+    };
+    try {
+      child = spawn(devtunnelPath, [
+        'host',
+        '-p', String(this.port),
+        '--protocol', 'http',
+        '--allow-anonymous',
+        '--host-header', 'unchanged',
+        '--origin-header', 'unchanged',
+      ], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        shell: false,
+        env: childEnvironment(),
+      });
+    } catch (err) {
+      this.status = 'error';
+      this.error = err.message;
+      this.emitChange();
+      throw err;
+    }
+
+    this.child = child;
+    let authExpired = false;
+    child.on('error', err => finish(err.message));
+    child.on('exit', code => {
+      if (authExpired) {
+        this.devtunnelAuth = {
+          status: 'logged_out',
+          loggedIn: false,
+          account: null,
+          provider: null,
+          error: '微软账号登录已失效，请重新登录',
+        };
+        finish('微软账号登录已失效，请点击「开启微软隧道」重新授权');
+        return;
+      }
+      finish(code ? `微软隧道已退出 (code=${code})` : null);
+    });
+
+    for (const stream of [child.stdout, child.stderr]) {
+      let tail = '';
+      const record = (line) => {
+        if (this.child !== child || !line.trim()) return;
+        const clean = line.trim().slice(0, 1024);
+        this.logs.push(clean);
+        if (this.logs.length > 30) this.logs.shift();
+        if (/not\s+logged\s+in|unauthorized|login\s+required/i.test(clean)) {
+          authExpired = true;
+        }
+        const url = extractDevtunnelPublicUrl(clean);
+        if (url && this.publicUrl !== url) {
+          this.publicUrl = url;
+          this.status = 'running';
+          this.error = null;
+          this.emitChange();
+        }
+      };
+      stream.setEncoding('utf8');
+      stream.on('error', err => finish(err.message));
+      stream.on('data', chunk => {
+        const lines = (tail + chunk).split(/\r?\n/);
+        tail = lines.pop().slice(-4096);
+        lines.forEach(record);
+      });
+      stream.on('end', () => record(tail));
+    }
+    return this.snapshot();
+  }
+
+  stopLoginOnly() {
+    clearTimeout(this.loginTimer);
+    this.loginTimer = null;
+    const loginChild = this.loginChild;
+    this.loginChild = null;
+    if (loginChild && loginChild.exitCode == null) {
+      try { loginChild.kill(); } catch {}
+    }
+  }
+
   stopProcessOnly() {
     const child = this.child;
     this.child = null;
@@ -189,11 +516,15 @@ export class TunnelManager extends EventEmitter {
   }
 
   stop() {
+    this.stopLoginOnly();
     this.stopProcessOnly();
     this.mode = 'lan';
     this.status = 'idle';
     this.publicUrl = null;
     this.error = null;
+    if (this.devtunnelAuth.status === 'logging_in') {
+      this.devtunnelAuth = { ...this.devtunnelAuth, status: 'logged_out' };
+    }
     this.emitChange();
     return this.snapshot();
   }

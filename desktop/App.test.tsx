@@ -11,9 +11,13 @@ test("renders Agy Desk with Antigravity and disabled Codex controls", async () =
 
 test("loads the pairing image through the authenticated JSON endpoint", async () => {
   const snapshot = {
-    instanceId: "test", revision: 1, agents: [], tunnelTools: {},
-    agy: { status: "disconnected", cwd: "", configOptions: [], pendingPermissions: [] },
-    tunnel: { pairingUrl: "https://example.invalid/?token=pairing", tokenVersion: 1 },
+    instanceId: "test", revision: 1, agents: [], tunnelTools: { devtunnel: "E:\\agy-desk\\bin\\devtunnel.exe" },
+    agy: { status: "disconnected", cwd: "", pendingPermissions: [] },
+    tunnel: {
+      pairingUrl: "https://example.invalid/?token=pairing",
+      tokenVersion: 1,
+      devtunnelAuth: { status: "logged_out", loggedIn: false, account: null, provider: null, error: null },
+    },
     clients: { remote: 0 },
   };
   const app = await open("./App.tsx", {
@@ -36,5 +40,5 @@ test("loads the pairing image through the authenticated JSON endpoint", async ()
     return nodes.some(node => node.type === "image" || hasImage(node.children));
   }
   expect(hasImage(app.layoutTree())).toBe(true);
-  expect(app.texts()).toContain("未安装 Cloudflared");
+  expect(app.texts()).toContain("登录微软账号并开启隧道");
 });

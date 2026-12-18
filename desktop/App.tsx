@@ -39,11 +39,19 @@ interface PermissionItem {
   options: { optionId: string; name: string; kind?: string }[];
 }
 
+interface DevtunnelAuth {
+  status: "unknown" | "checking" | "logged_out" | "logging_in" | "logged_in" | "error";
+  loggedIn: boolean;
+  account: string | null;
+  provider: string | null;
+  error: string | null;
+}
+
 interface Snapshot {
   instanceId: string;
   revision: number;
   agents: AgentItem[];
-  tunnelTools: { cloudflared: string | null; frpc: string | null };
+  tunnelTools: { devtunnel: string | null; cloudflared: string | null; frpc: string | null };
   agy: {
     status: "disconnected" | "connecting" | "connected" | "busy" | "error";
     error: string | null;
@@ -65,6 +73,7 @@ interface Snapshot {
     pairingUrl: string;
     tokenVersion: number;
     error: string | null;
+    devtunnelAuth?: DevtunnelAuth;
   };
   clients: {
     total: number;
@@ -284,10 +293,24 @@ function App() {
     }
   };
 
-  const onStartCloudflared = async () => {
+  const onStartDevtunnel = async () => {
     try {
-      await api("/api/tunnel/cloudflared", {});
-      flash("正在启动 cloudflared 隧道...");
+      const data = await api("/api/tunnel/devtunnel/start", {});
+      const auth = data.snapshot?.tunnel?.devtunnelAuth;
+      if (auth?.status === "logging_in") {
+        flash("已弹出浏览器，请完成微软账号登录（成功后自动开启隧道）");
+      } else {
+        flash("正在启动微软隧道 (Dev Tunnel)...");
+      }
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const onLogoutDevtunnel = async () => {
+    try {
+      await api("/api/tunnel/devtunnel/logout", {});
+      flash("已退出微软隧道登录");
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
     }
@@ -551,9 +574,34 @@ function App() {
 
             {/* Tunnel Controls */}
             <View class="pt-3 border-t border-[#E6E8EE] flex-col gap-2.5">
-              <Text class="text-xs font-semibold text-[#8C94A3]">
-                远程隧道设置（VS Code 转发 / frp / Cloudflared）
+              <View class="flex-row items-center justify-between">
+                <Text class="text-xs font-semibold text-[#8C94A3]">
+                  内置微软隧道（VS Code 同款）
+                </Text>
+                {tunnelState()?.devtunnelAuth?.loggedIn ? (
+                  <Button
+                    disabled={!serverOnline()}
+                    onPress={onLogoutDevtunnel}
+                    class="rounded-md px-1.5 py-0.5"
+                  >
+                    <Text class="text-xs text-[#8C94A3]">退出微软账号</Text>
+                  </Button>
+                ) : null}
+              </View>
+
+              <Text class="text-xs text-[#5C6472]">
+                {tunnelState()?.devtunnelAuth?.status === "logging_in"
+                  ? "正在等待浏览器完成微软登录，授权后将自动开启隧道..."
+                  : tunnelState()?.devtunnelAuth?.loggedIn
+                    ? `微软账号已登录${tunnelState()?.devtunnelAuth?.account ? `：${tunnelState()?.devtunnelAuth?.account}` : ""}`
+                    : "首次点击将打开浏览器登录一次微软账号，之后免登一键直连"}
               </Text>
+
+              {tunnelState()?.devtunnelAuth?.error ? (
+                <Text class="text-xs text-[#DC2626]">
+                  {tunnelState()?.devtunnelAuth?.error}
+                </Text>
+              ) : null}
 
               {tunnelState()?.error ? (
                 <Text class="text-xs text-[#DC2626]">
@@ -561,37 +609,70 @@ function App() {
                 </Text>
               ) : null}
 
+              <Button
+                disabled={
+                  !serverOnline() ||
+                  !snapshot()?.tunnelTools.devtunnel ||
+                  tunnelState()?.devtunnelAuth?.status === "logging_in"
+                }
+                onPress={
+                  tunnelState()?.mode === "devtunnel" &&
+                  (tunnelState()?.status === "running" || tunnelState()?.status === "starting")
+                    ? onStopTunnel
+                    : onStartDevtunnel
+                }
+                class={
+                  tunnelState()?.mode === "devtunnel" &&
+                  (tunnelState()?.status === "running" || tunnelState()?.status === "starting")
+                    ? "rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 items-center disabled:opacity-45"
+                    : "rounded-xl bg-[#2563EB] px-3 py-2 items-center disabled:opacity-45"
+                }
+              >
+                <Text
+                  class={
+                    tunnelState()?.mode === "devtunnel" &&
+                    (tunnelState()?.status === "running" || tunnelState()?.status === "starting")
+                      ? "text-xs font-medium text-[#DC2626]"
+                      : "text-xs font-medium text-white"
+                  }
+                >
+                  {!snapshot()?.tunnelTools.devtunnel
+                    ? "未检测到内置 devtunnel.exe"
+                    : tunnelState()?.devtunnelAuth?.status === "logging_in"
+                      ? "等待浏览器微软登录..."
+                      : tunnelState()?.mode === "devtunnel" && tunnelState()?.status === "starting"
+                        ? "正在连接微软隧道...（点击取消）"
+                        : tunnelState()?.mode === "devtunnel" && tunnelState()?.status === "running"
+                          ? "停止微软隧道（切回局域网）"
+                          : tunnelState()?.devtunnelAuth?.loggedIn
+                            ? "一键开启微软隧道"
+                            : "登录微软账号并开启隧道"}
+                </Text>
+              </Button>
+
               <Input
                 value={customUrlDraft()}
                 onChange={(e) => customUrlDraft.set(e.value)}
-                placeholder="公网 URL（如 https://xxx-3188.asse.devtunnels.ms）"
+                placeholder="或手动填公网 URL（如 frp / 反代地址）"
                 class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2 text-xs text-[#1F2329]"
               />
               <View class="flex-row gap-2">
                 <Button
                   disabled={!serverOnline()}
                   onPress={onApplyCustomTunnel}
-                  class="flex-1 rounded-xl bg-[#2563EB] px-3 py-2 items-center disabled:opacity-45"
+                  class="flex-1 rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
                 >
-                  <Text class="text-xs font-medium text-white">应用隧道</Text>
+                  <Text class="text-xs text-[#1F2329]">应用手动地址</Text>
                 </Button>
-                <Button
-                  disabled={!serverOnline()}
-                  onPress={onStopTunnel}
-                  class="flex-1 rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-2 items-center disabled:opacity-45"
-                >
-                  <Text class="text-xs text-[#1F2329]">切回局域网</Text>
-                </Button>
-              </View>
-
-              <View class="flex-row gap-2">
-                <Button
-                  disabled={!serverOnline() || !snapshot()?.tunnelTools.cloudflared}
-                  onPress={onStartCloudflared}
-                  class="flex-1 rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
-                >
-                  <Text class="text-xs text-[#5C6472]">{snapshot()?.tunnelTools.cloudflared ? "一键 Cloudflared" : "未安装 Cloudflared"}</Text>
-                </Button>
+                {tunnelState()?.mode === "custom_url" ? (
+                  <Button
+                    disabled={!serverOnline()}
+                    onPress={onStopTunnel}
+                    class="rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
+                  >
+                    <Text class="text-xs text-[#1F2329]">切回局域网</Text>
+                  </Button>
+                ) : null}
                 <Button
                   disabled={!serverOnline()}
                   onPress={onRotatePairing}

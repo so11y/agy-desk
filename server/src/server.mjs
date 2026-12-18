@@ -19,6 +19,7 @@ if (!adminToken || !/^[a-f0-9]{64}$/i.test(adminToken) || !Number.isInteger(PORT
 }
 const hub = new AgyAcpHub({ defaultCwd: process.env.AGY_DESK_CWD || os.homedir() });
 const tunnel = new TunnelManager({ port: PORT });
+void tunnel.checkDevtunnelAuth(discoverAgents(true).tunnelTools.devtunnel);
 const instanceId = crypto.randomUUID();
 let revision = 0;
 let stopping = false;
@@ -41,7 +42,11 @@ function cookieToken(req) {
 }
 
 function isHttps(req) {
-  return req.socket.encrypted || req.headers['x-forwarded-proto'] === 'https';
+  return Boolean(
+    req.socket.encrypted ||
+    req.headers['x-forwarded-proto'] === 'https' ||
+    (tunnel.publicUrl?.startsWith('https://') && req.headers.host?.toLowerCase() === new URL(tunnel.publicUrl).host)
+  );
 }
 
 function pairingCookie(req, token) {
@@ -233,6 +238,12 @@ const server = http.createServer(async (req, res) => {
       await hub.cancelTurn();
     } else if (/^\/api\/permissions\/[^/]+$/.test(pathname)) {
       if (!hub.resolvePermission(pathname.split('/').pop(), body.optionId ?? null)) fail(404, '审批已失效');
+    } else if (pathname === '/api/tunnel/devtunnel/start') {
+      await tunnel.startDevtunnel(discoverAgents(true).tunnelTools.devtunnel);
+    } else if (pathname === '/api/tunnel/devtunnel/login') {
+      tunnel.loginDevtunnelMicrosoft(discoverAgents(true).tunnelTools.devtunnel, { autoStartOnSuccess: Boolean(body.autoStart) });
+    } else if (pathname === '/api/tunnel/devtunnel/logout') {
+      await tunnel.logoutDevtunnel(discoverAgents(true).tunnelTools.devtunnel);
     } else if (pathname === '/api/tunnel/cloudflared') {
       tunnel.startCloudflared(discoverAgents(true).tunnelTools.cloudflared);
     } else if (pathname === '/api/tunnel/custom') {

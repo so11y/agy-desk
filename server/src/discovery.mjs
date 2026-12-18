@@ -1,5 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const APP_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function isFile(candidate) {
   try { return fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(); }
@@ -44,6 +47,8 @@ export function discoverAgents(refresh = false) {
     path.join(localAppData, 'agy', 'bin', 'agy.exe'),
   ]);
   const codexPath = findInPath('codex', []);
+  const bundledDevtunnel = path.join(APP_ROOT, 'bin', process.platform === 'win32' ? 'devtunnel.exe' : 'devtunnel');
+  const devtunnelPath = isFile(bundledDevtunnel) ? bundledDevtunnel : findInPath('devtunnel', []);
   const cloudflaredPath = findInPath('cloudflared', []);
   const frpcPath = findInPath('frpc', []);
 
@@ -71,6 +76,7 @@ export function discoverAgents(refresh = false) {
       },
     ],
     tunnelTools: {
+      devtunnel: process.platform !== 'win32' || /\.exe$/i.test(devtunnelPath || '') ? devtunnelPath : null,
       cloudflared: process.platform !== 'win32' || /\.exe$/i.test(cloudflaredPath || '') ? cloudflaredPath : null,
       frpc: frpcPath,
     },
