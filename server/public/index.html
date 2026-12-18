@@ -1,0 +1,1249 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <title>Agy Desk</title>
+  <style>
+    :root {
+      --bg: #ffffff;
+      --sidebar: #f8f9fb;
+      --surface: #f4f6f9;
+      --border: #e6e8ee;
+      --border-strong: #d5d9e2;
+      --ink: #1f2329;
+      --ink-2: #5c6472;
+      --ink-3: #8c94a3;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --ok: #10b981;
+      --warn: #b45309;
+      --warn-bg: #fffbeb;
+      --warn-border: #fde68a;
+      --danger: #dc2626;
+      --danger-bg: #fef2f2;
+      --mono: "JetBrainsMono Nerd Font", "Cascadia Code", Consolas, ui-monospace, monospace;
+      --sans: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      display: flex;
+      height: 100dvh;
+      overflow: hidden;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink);
+      border-radius: 10px;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+    }
+    button:hover:not(:disabled) {
+      background: var(--surface);
+      border-color: var(--border-strong);
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.primary {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #ffffff;
+    }
+    button.primary:hover:not(:disabled) {
+      background: #333945;
+    }
+    button.danger {
+      background: var(--danger-bg);
+      border-color: #fecaca;
+      color: var(--danger);
+    }
+    button.icon-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      border: none;
+      background: transparent;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--ink-2);
+    }
+    button.icon-btn:hover:not(:disabled) {
+      background: var(--surface);
+      color: var(--ink);
+    }
+
+    .sidebar {
+      width: 280px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      padding: 14px;
+      overflow-y: auto;
+      flex-shrink: 0;
+    }
+
+    .section-title {
+      font-size: 12px;
+      color: var(--ink-3);
+      margin: 0 0 8px 2px;
+      font-weight: 600;
+    }
+
+    .agent-card {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .agent-card.active {
+      border-color: #93c5fd;
+      box-shadow: 0 1px 4px rgba(37, 99, 235, 0.08);
+    }
+    .agent-card.disabled {
+      opacity: 0.62;
+    }
+    .agent-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .agent-name {
+      font-weight: 600;
+      font-size: 14px;
+    }
+    .agent-meta {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-3);
+      word-break: break-all;
+    }
+    .badge {
+      font-size: 11px;
+      padding: 2px 8px;
+      border-radius: 99px;
+      background: var(--surface);
+      color: var(--ink-2);
+      white-space: nowrap;
+    }
+    .badge.ok {
+      background: #ecfdf5;
+      color: #059669;
+    }
+
+    .field-input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--ink);
+      border-radius: 10px;
+      padding: 7px 10px;
+      font-family: var(--mono);
+      font-size: 12px;
+      outline: none;
+    }
+    .field-input:focus {
+      border-color: var(--accent);
+    }
+
+    .session-list {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .session-item {
+      text-align: left;
+      background: transparent;
+      border-color: transparent;
+      padding: 7px 10px;
+      font-size: 13px;
+      color: var(--ink-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      border-radius: 10px;
+    }
+    .session-item.active {
+      background: #e9edf5;
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .main {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+      min-height: 0;
+      background: var(--bg);
+      position: relative;
+    }
+
+    .topbar {
+      height: 54px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.94);
+      flex-shrink: 0;
+    }
+
+    .topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .chat-title {
+      font-weight: 600;
+      font-size: 15px;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      padding: 4px 10px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink-2);
+    }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ink-3);
+    }
+    .dot.connected { background: var(--ok); }
+    .dot.busy { background: var(--accent); box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); }
+    .dot.error { background: var(--danger); }
+
+    .error-banner {
+      background: var(--danger-bg);
+      border-bottom: 1px solid #fecaca;
+      color: var(--danger);
+      padding: 8px 16px;
+      font-size: 13px;
+      display: none;
+    }
+    .error-banner.show { display: block; }
+
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 18px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+      max-width: 780px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    .empty-state {
+      margin: auto;
+      text-align: center;
+      max-width: 340px;
+      color: var(--ink-2);
+      padding: 20px;
+    }
+    .empty-state h2 {
+      margin: 0 0 8px 0;
+      font-size: 18px;
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .empty-state p {
+      margin: 0 0 16px 0;
+      font-size: 13.5px;
+    }
+
+    .msg {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .msg.user {
+      align-items: flex-end;
+    }
+    .msg.user .msg-bubble {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 10px 16px;
+      max-width: 85%;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+      white-space: pre-wrap;
+      word-break: break-word;
+      color: var(--ink);
+    }
+    .msg.assistant .msg-bubble {
+      width: 100%;
+      color: var(--ink);
+      word-break: break-word;
+    }
+
+    .msg-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--ink-3);
+      padding: 0 2px;
+    }
+    .msg.user .msg-meta {
+      justify-content: flex-end;
+    }
+    .mini-action {
+      border: none;
+      background: transparent;
+      color: var(--ink-3);
+      padding: 2px 6px;
+      font-size: 12px;
+      border-radius: 6px;
+    }
+    .mini-action:hover {
+      background: var(--surface);
+      color: var(--ink);
+    }
+
+    .msg-body p { margin: 0 0 10px 0; }
+    .msg-body p:last-child { margin-bottom: 0; }
+    .msg-body pre {
+      background: #f6f8fa;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      overflow-x: auto;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.5;
+      margin: 10px 0;
+      color: #1f2329;
+    }
+    .msg-body code {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      background: #f1f3f7;
+      padding: 2px 5px;
+      border-radius: 5px;
+    }
+    .msg-body pre code {
+      background: transparent;
+      padding: 0;
+    }
+
+    details.fold {
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 7px 12px;
+      margin-bottom: 10px;
+      font-size: 12.5px;
+      color: var(--ink-2);
+    }
+    details.fold summary {
+      cursor: pointer;
+      user-select: none;
+      font-weight: 500;
+    }
+    details.fold pre {
+      margin: 8px 0 0 0;
+      white-space: pre-wrap;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--ink-2);
+      background: transparent;
+      border: none;
+      padding: 0;
+    }
+
+    .tool-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-bottom: 10px;
+    }
+    .tool-pill {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      background: var(--sidebar);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 6px 10px;
+      font-size: 12px;
+      color: var(--ink-2);
+      font-family: var(--mono);
+    }
+
+    .perm-tray {
+      padding: 0 16px;
+      max-width: 780px;
+      width: 100%;
+      margin: 0 auto;
+    }
+    .perm-card {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+    }
+    .perm-title {
+      font-weight: 600;
+      font-size: 13.5px;
+      color: var(--warn);
+      margin-bottom: 6px;
+    }
+    .perm-raw {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink-2);
+      background: rgba(255, 255, 255, 0.8);
+      border: 1px solid #f3e8c8;
+      padding: 6px 8px;
+      border-radius: 8px;
+      max-height: 110px;
+      overflow: auto;
+      margin-bottom: 10px;
+      white-space: pre-wrap;
+    }
+    .perm-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    /* Floating Antigravity-style Composer */
+    .composer-shell {
+      padding: 8px 14px calc(12px + env(safe-area-inset-bottom));
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, #ffffff 22%);
+      flex-shrink: 0;
+      position: relative;
+    }
+
+    .composer-card {
+      max-width: 780px;
+      margin: 0 auto;
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 22px;
+      padding: 12px 14px 10px;
+      box-shadow: 0 4px 22px rgba(15, 23, 42, 0.06);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .composer-card:focus-within {
+      border-color: #b7c2d6;
+      box-shadow: 0 6px 26px rgba(37, 99, 235, 0.08);
+    }
+
+    .composer-card textarea {
+      width: 100%;
+      resize: none;
+      border: none;
+      background: transparent;
+      color: var(--ink);
+      font-family: inherit;
+      font-size: 15px;
+      line-height: 1.5;
+      min-height: 28px;
+      max-height: 140px;
+      padding: 0 2px;
+      outline: none;
+    }
+    .composer-card textarea::placeholder {
+      color: var(--ink-3);
+    }
+
+    .composer-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .composer-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .model-trigger {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      border: none;
+      background: transparent;
+      padding: 5px 10px;
+      border-radius: 99px;
+      font-size: 13px;
+      color: var(--ink);
+      max-width: 100%;
+    }
+    .model-trigger:hover:not(:disabled) {
+      background: var(--surface);
+    }
+    .sparkle {
+      color: #4285f4;
+      font-size: 14px;
+    }
+    .model-sub {
+      color: var(--ink-3);
+      font-weight: 400;
+    }
+
+    .send-circle {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      border: none;
+      background: var(--ink);
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+    .send-circle:disabled {
+      background: #e5e7eb;
+      color: #9ca3af;
+      opacity: 1;
+    }
+    .send-circle.stop {
+      background: var(--danger);
+      color: #ffffff;
+    }
+
+    /* Model & Config Popover Sheet */
+    .config-popover {
+      position: absolute;
+      left: 50%;
+      bottom: calc(100% + 4px);
+      transform: translateX(-50%);
+      width: min(760px, calc(100vw - 28px));
+      background: var(--bg);
+      border: 1px solid var(--border-strong);
+      border-radius: 18px;
+      box-shadow: 0 12px 34px rgba(15, 23, 42, 0.14);
+      padding: 14px;
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+      z-index: 35;
+      max-height: 60vh;
+      overflow-y: auto;
+    }
+    .config-popover.show { display: flex; }
+
+    .cfg-group-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--ink-3);
+      margin-bottom: 6px;
+    }
+    .cfg-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .cfg-chip {
+      font-size: 12.5px;
+      padding: 5px 11px;
+      border-radius: 99px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--ink-2);
+    }
+    .cfg-chip.selected {
+      background: var(--accent-soft);
+      border-color: #93c5fd;
+      color: var(--accent);
+      font-weight: 600;
+    }
+
+    .auth-overlay {
+      position: fixed;
+      inset: 0;
+      background: var(--sidebar);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 60;
+    }
+    .auth-overlay.show { display: flex; }
+    .auth-box {
+      width: 100%;
+      max-width: 360px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .auth-box h2 { margin: 0; font-size: 17px; }
+    .auth-box p { margin: 0; font-size: 13px; color: var(--ink-2); }
+
+    .drawer-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.35);
+      z-index: 30;
+    }
+    .menu-btn { display: none; }
+
+    @media (max-width: 768px) {
+      .menu-btn { display: inline-flex; }
+      .sidebar {
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 45;
+        transform: translateX(-105%);
+        transition: transform 0.18s ease;
+        width: 82vw;
+        max-width: 310px;
+      }
+      .sidebar.open { transform: translateX(0); }
+      .drawer-backdrop.show { display: block; }
+    }
+  </style>
+</head>
+<body>
+  <div class="drawer-backdrop" id="backdrop"></div>
+
+  <aside class="sidebar" id="sidebar">
+    <div>
+      <div class="section-title">本机智能体</div>
+      <div id="agentList"></div>
+    </div>
+
+    <div>
+      <div class="section-title">工作目录</div>
+      <div style="display:flex;gap:6px">
+        <input class="field-input" id="cwdInput" placeholder="输入工作目录路径" />
+        <button id="applyCwdBtn">切换</button>
+      </div>
+    </div>
+
+    <div style="flex:1;min-height:0">
+      <div class="section-title">历史会话</div>
+      <div class="session-list" id="sessionList"></div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="icon-btn menu-btn" id="menuBtn" title="菜单">☰</button>
+        <div class="chat-title" id="chatTitle">Agy Desk</div>
+      </div>
+      <div class="topbar-right">
+        <button class="status-pill" id="quickConnectBtn">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">连接 agy</span>
+        </button>
+        <button class="icon-btn" id="newSessionBtn" title="新对话" disabled>＋</button>
+      </div>
+    </header>
+
+    <div class="error-banner" id="errorBanner"></div>
+    <section class="messages" id="messages"></section>
+    <section class="perm-tray" id="permTray"></section>
+
+    <div class="composer-shell">
+      <div class="config-popover" id="configPopover"></div>
+
+      <div class="composer-card">
+        <textarea id="promptInput" rows="1" placeholder="输入任何问题，回车发送..."></textarea>
+        <div class="composer-bar">
+          <div class="composer-left">
+            <button class="icon-btn" id="inlineNewBtn" title="新建会话" disabled>＋</button>
+            <button class="model-trigger" id="modelTrigger" disabled>
+              <span class="sparkle">✦</span>
+              <span id="modelLabel">未连接模型</span>
+              <span class="model-sub" id="thoughtLabel"></span>
+              <span style="color:var(--ink-3);font-size:11px">▾</span>
+            </button>
+          </div>
+          <button class="send-circle" id="sendBtn" disabled title="发送">→</button>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <div class="auth-overlay" id="authOverlay">
+    <div class="auth-box">
+      <h2>需要配对验证</h2>
+      <p>请扫描电脑端 Agy Desk 二维码打开，或在下方粘贴配对码。</p>
+      <input class="field-input" id="tokenInput" placeholder="粘贴 token 配对码" />
+      <div id="authErr" style="font-size:12px;color:var(--danger);display:none"></div>
+      <button class="primary" id="pairBtn">验证并进入</button>
+    </div>
+  </div>
+
+  <script>
+    const els = {
+      statusDot: document.getElementById('statusDot'),
+      statusText: document.getElementById('statusText'),
+      chatTitle: document.getElementById('chatTitle'),
+      newSessionBtn: document.getElementById('newSessionBtn'),
+      inlineNewBtn: document.getElementById('inlineNewBtn'),
+      quickConnectBtn: document.getElementById('quickConnectBtn'),
+      agentList: document.getElementById('agentList'),
+      cwdInput: document.getElementById('cwdInput'),
+      applyCwdBtn: document.getElementById('applyCwdBtn'),
+      sessionList: document.getElementById('sessionList'),
+      errorBanner: document.getElementById('errorBanner'),
+      messages: document.getElementById('messages'),
+      permTray: document.getElementById('permTray'),
+      promptInput: document.getElementById('promptInput'),
+      sendBtn: document.getElementById('sendBtn'),
+      modelTrigger: document.getElementById('modelTrigger'),
+      modelLabel: document.getElementById('modelLabel'),
+      thoughtLabel: document.getElementById('thoughtLabel'),
+      configPopover: document.getElementById('configPopover'),
+      sidebar: document.getElementById('sidebar'),
+      backdrop: document.getElementById('backdrop'),
+      menuBtn: document.getElementById('menuBtn'),
+      authOverlay: document.getElementById('authOverlay'),
+      tokenInput: document.getElementById('tokenInput'),
+      pairBtn: document.getElementById('pairBtn'),
+      authErr: document.getElementById('authErr'),
+    };
+
+    let snapshot = null;
+    let ws = null;
+    let reconnectTimer = null;
+
+    function closeDrawer() {
+      els.sidebar.classList.remove('open');
+      els.backdrop.classList.remove('show');
+    }
+    els.menuBtn.onclick = () => {
+      els.sidebar.classList.toggle('open');
+      els.backdrop.classList.toggle('show');
+    };
+    els.backdrop.onclick = closeDrawer;
+
+    els.modelTrigger.onclick = (e) => {
+      e.stopPropagation();
+      els.configPopover.classList.toggle('show');
+    };
+    document.addEventListener('click', (e) => {
+      if (!els.configPopover.contains(e.target) && !els.modelTrigger.contains(e.target)) {
+        els.configPopover.classList.remove('show');
+      }
+    });
+
+    async function api(path, body) {
+      const res = await fetch(path, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (res.status === 401) {
+        els.authOverlay.classList.add('show');
+        throw new Error('未认证');
+      }
+      const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        throw new Error(data.error || `请求失败 (${res.status})`);
+      }
+      return data;
+    }
+
+    function escapeHtml(s) {
+      return String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function formatTime(ts) {
+      if (!ts) return '';
+      const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+      if (diff < 60) return '刚刚';
+      if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+      const d = new Date(ts);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    }
+
+    function renderMarkdown(text) {
+      const raw = String(text || '');
+      const parts = raw.split(/```([\w-]*)\n?([\s\S]*?)```/g);
+      let html = '';
+      for (let i = 0; i < parts.length; i += 3) {
+        const plain = parts[i] || '';
+        if (plain) {
+          const escaped = escapeHtml(plain)
+            .replace(/`([^`]+)`/g, '<code>$1</code>')
+            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+            .replace(/\n\n+/g, '</p><p>')
+            .replace(/\n/g, '<br/>');
+          html += `<p>${escaped}</p>`;
+        }
+        if (i + 2 < parts.length) {
+          const code = escapeHtml(parts[i + 2] || '');
+          html += `<pre><code>${code}</code></pre>`;
+        }
+      }
+      return html || '<p style="color:var(--ink-3)">正在生成回复...</p>';
+    }
+
+    function showError(msg) {
+      if (!msg) {
+        els.errorBanner.classList.remove('show');
+        els.errorBanner.textContent = '';
+        return;
+      }
+      els.errorBanner.textContent = msg;
+      els.errorBanner.classList.add('show');
+    }
+
+    function getConfigValueLabel(configOptions, id) {
+      const cfg = (configOptions || []).find((c) => c.id === id);
+      if (!cfg) return '';
+      const opt = (cfg.options || []).find((o) => o.value === cfg.currentValue);
+      return opt?.name || cfg.currentValue || '';
+    }
+
+    function renderConfigPopover(configOptions) {
+      els.configPopover.innerHTML = '';
+      if (!configOptions || configOptions.length === 0) {
+        els.configPopover.innerHTML = '<div style="font-size:13px;color:var(--ink-3)">连接 Antigravity 后可切换模型与思考强度</div>';
+        return;
+      }
+      const titleMap = {
+        model: '选择模型',
+        thought_level: '思考强度',
+        mode: '执行模式',
+      };
+      for (const cfg of configOptions) {
+        const group = document.createElement('div');
+        const heading = document.createElement('div');
+        heading.className = 'cfg-group-title';
+        heading.textContent = titleMap[cfg.id] || cfg.name || cfg.id;
+        group.appendChild(heading);
+
+        const chips = document.createElement('div');
+        chips.className = 'cfg-chips';
+        for (const opt of cfg.options || []) {
+          const btn = document.createElement('button');
+          btn.className = `cfg-chip ${opt.value === cfg.currentValue ? 'selected' : ''}`;
+          btn.textContent = opt.name || opt.value;
+          btn.onclick = async () => {
+            try {
+              await api('/api/session/config', { configId: cfg.id, value: opt.value });
+            } catch (e) {
+              showError(e.message);
+            }
+          };
+          chips.appendChild(btn);
+        }
+        group.appendChild(chips);
+        els.configPopover.appendChild(group);
+      }
+    }
+
+    function render() {
+      if (!snapshot) return;
+      const agy = snapshot.agy;
+      const isOnline = agy.status === 'connected' || agy.status === 'busy';
+      const busy = agy.status === 'busy';
+
+      els.statusDot.className = 'dot ' + (agy.status || '');
+      els.statusText.textContent = isOnline ? (busy ? '生成中' : '已连接') : (agy.status === 'connecting' ? '连接中...' : '连接 agy');
+      els.quickConnectBtn.disabled = agy.status === 'connecting';
+
+      els.chatTitle.textContent = isOnline ? (agy.sessionTitle || '新对话') : 'Agy Desk';
+      els.newSessionBtn.disabled = !isOnline || busy;
+      els.inlineNewBtn.disabled = !isOnline || busy;
+
+      if (document.activeElement !== els.cwdInput && agy.cwd) {
+        els.cwdInput.value = agy.cwd;
+      }
+
+      showError(agy.error || '');
+
+      // Model trigger pill
+      els.modelTrigger.disabled = !isOnline || !(agy.configOptions && agy.configOptions.length);
+      if (isOnline && agy.configOptions && agy.configOptions.length) {
+        els.modelLabel.textContent = getConfigValueLabel(agy.configOptions, 'model') || 'Antigravity';
+        const thought = getConfigValueLabel(agy.configOptions, 'thought_level');
+        const mode = getConfigValueLabel(agy.configOptions, 'mode');
+        els.thoughtLabel.textContent = [thought, mode && mode !== 'Default' ? mode : ''].filter(Boolean).join(' · ');
+      } else {
+        els.modelLabel.textContent = '未连接模型';
+        els.thoughtLabel.textContent = '';
+      }
+      renderConfigPopover(agy.configOptions);
+
+      // Agents list
+      els.agentList.innerHTML = '';
+      for (const a of snapshot.agents) {
+        const card = document.createElement('div');
+        const active = a.id === 'agy' && isOnline;
+        card.className = `agent-card ${active ? 'active' : ''} ${a.enabled ? '' : 'disabled'}`;
+        const badgeHtml = a.enabled
+          ? (active ? '<span class="badge ok">已连接</span>' : `<span class="badge">${a.found ? '就绪' : '未安装'}</span>`)
+          : '<span class="badge">暂未启用</span>';
+
+        card.innerHTML = `
+          <div class="agent-row">
+            <span class="agent-name">${escapeHtml(a.name)} (${escapeHtml(a.cli)})</span>
+            ${badgeHtml}
+          </div>
+          <div class="agent-meta">${escapeHtml(a.path || 'PATH 中未检测到')}</div>
+        `;
+
+        const btn = document.createElement('button');
+        if (!a.enabled) {
+          btn.textContent = 'Codex 暂未启用';
+          btn.disabled = true;
+        } else if (active) {
+          btn.textContent = '断开连接';
+          btn.className = 'danger';
+          btn.onclick = () => doDisconnect();
+        } else {
+          btn.textContent = agy.status === 'connecting' ? '连接中...' : '连接 Antigravity';
+          btn.className = 'primary';
+          btn.disabled = !a.found || agy.status === 'connecting';
+          btn.onclick = () => { doConnect(); closeDrawer(); };
+        }
+        card.appendChild(btn);
+        els.agentList.appendChild(card);
+      }
+
+      // Sessions
+      els.sessionList.innerHTML = '';
+      if (!agy.sessions || agy.sessions.length === 0) {
+        els.sessionList.innerHTML = '<div style="font-size:12px;color:var(--ink-3);padding:4px 2px">连接后显示最近会话</div>';
+      } else {
+        for (const s of agy.sessions) {
+          const btn = document.createElement('button');
+          btn.className = `session-item ${s.sessionId === agy.sessionId ? 'active' : ''}`;
+          btn.textContent = s.title || s.sessionId;
+          btn.onclick = async () => {
+            try {
+              await api('/api/session/load', { sessionId: s.sessionId, cwd: s.cwd, title: s.title });
+              closeDrawer();
+            } catch (e) {
+              showError(e.message);
+            }
+          };
+          els.sessionList.appendChild(btn);
+        }
+      }
+
+      // Messages
+      const atBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 90;
+      els.messages.innerHTML = '';
+      if (!agy.messages || agy.messages.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'empty-state';
+        empty.innerHTML = isOnline
+          ? `<h2>你好，Antigravity 已就绪</h2><p>在下方输入问题，或点击模型名称随时切换 Gemini / Claude 与思考强度。</p>`
+          : `<h2>连接本机 Antigravity</h2><p>点击下方按钮建立 ACP 会话，手机与电脑桌面实时同步。</p>`;
+        if (!isOnline) {
+          const b = document.createElement('button');
+          b.className = 'primary';
+          b.textContent = agy.status === 'connecting' ? '正在连接...' : '连接 Antigravity (agy)';
+          b.disabled = agy.status === 'connecting';
+          b.onclick = doConnect;
+          empty.appendChild(b);
+        }
+        els.messages.appendChild(empty);
+      } else {
+        for (const m of agy.messages) {
+          const wrap = document.createElement('div');
+          wrap.className = `msg ${m.role}`;
+          const bubble = document.createElement('div');
+          bubble.className = 'msg-bubble';
+
+          if (m.role === 'user') {
+            bubble.textContent = m.text;
+          } else {
+            if (m.thoughts) {
+              const det = document.createElement('details');
+              det.className = 'fold';
+              det.innerHTML = `<summary>思考过程 (${m.thoughts.length} 字)</summary><pre>${escapeHtml(m.thoughts)}</pre>`;
+              bubble.appendChild(det);
+            }
+            if (m.tools && m.tools.length) {
+              const tl = document.createElement('div');
+              tl.className = 'tool-list';
+              for (const t of m.tools) {
+                const pill = document.createElement('div');
+                pill.className = 'tool-pill';
+                pill.innerHTML = `<span>${escapeHtml(t.title)}</span><span>${escapeHtml(t.status)}</span>`;
+                tl.appendChild(pill);
+              }
+              bubble.appendChild(tl);
+            }
+            const body = document.createElement('div');
+            body.className = 'msg-body';
+            body.innerHTML = renderMarkdown(m.text);
+            bubble.appendChild(body);
+            if (m.error) {
+              const err = document.createElement('div');
+              err.style.cssText = 'margin-top:8px;font-size:12px;color:var(--danger)';
+              err.textContent = '错误: ' + m.error;
+              bubble.appendChild(err);
+            }
+          }
+
+          wrap.appendChild(bubble);
+
+          const meta = document.createElement('div');
+          meta.className = 'msg-meta';
+          const copyBtn = document.createElement('button');
+          copyBtn.className = 'mini-action';
+          copyBtn.textContent = '复制';
+          copyBtn.onclick = () => {
+            navigator.clipboard?.writeText(m.text || '');
+            copyBtn.textContent = '已复制';
+            setTimeout(() => (copyBtn.textContent = '复制'), 1200);
+          };
+          const timeSpan = document.createElement('span');
+          timeSpan.textContent = formatTime(m.createdAt);
+          if (m.role === 'user') {
+            meta.appendChild(timeSpan);
+            meta.appendChild(copyBtn);
+          } else {
+            meta.appendChild(copyBtn);
+            meta.appendChild(timeSpan);
+          }
+          wrap.appendChild(meta);
+          els.messages.appendChild(wrap);
+        }
+      }
+      if (atBottom) {
+        els.messages.scrollTop = els.messages.scrollHeight;
+      }
+
+      // Permissions
+      els.permTray.innerHTML = '';
+      for (const p of agy.pendingPermissions || []) {
+        const card = document.createElement('div');
+        card.className = 'perm-card';
+        const rawHtml = p.rawInput ? `<div class="perm-raw">${escapeHtml(JSON.stringify(p.rawInput, null, 2))}</div>` : '';
+        card.innerHTML = `<div class="perm-title">需要确认：${escapeHtml(p.title)}</div>${rawHtml}`;
+        const actions = document.createElement('div');
+        actions.className = 'perm-actions';
+        for (const opt of p.options) {
+          const btn = document.createElement('button');
+          btn.textContent = opt.name || opt.optionId;
+          if (/allow/i.test(opt.kind || '')) btn.className = 'primary';
+          if (/reject/i.test(opt.kind || '')) btn.className = 'danger';
+          btn.onclick = () => api(`/api/permissions/${encodeURIComponent(p.id)}`, { optionId: opt.optionId }).catch((e) => showError(e.message));
+          actions.appendChild(btn);
+        }
+        card.appendChild(actions);
+        els.permTray.appendChild(card);
+      }
+
+      // Send / Stop circle button
+      if (busy) {
+        els.sendBtn.textContent = '■';
+        els.sendBtn.title = '停止';
+        els.sendBtn.className = 'send-circle stop';
+        els.sendBtn.disabled = false;
+      } else {
+        els.sendBtn.textContent = '→';
+        els.sendBtn.title = '发送';
+        els.sendBtn.className = 'send-circle';
+        els.sendBtn.disabled = !isOnline || !els.promptInput.value.trim();
+      }
+    }
+
+    async function doConnect() {
+      try {
+        showError('');
+        await api('/api/agents/agy/connect', { cwd: els.cwdInput.value.trim() || undefined });
+      } catch (e) {
+        showError(e.message);
+      }
+    }
+
+    async function doDisconnect() {
+      try {
+        await api('/api/agents/agy/disconnect', {});
+      } catch (e) {
+        showError(e.message);
+      }
+    }
+
+    async function doSend() {
+      if (snapshot?.agy?.status === 'busy') {
+        api('/api/chat/cancel', {}).catch((e) => showError(e.message));
+        return;
+      }
+      const text = els.promptInput.value.trim();
+      if (!text) return;
+      els.promptInput.value = '';
+      els.promptInput.style.height = 'auto';
+      render();
+      try {
+        await api('/api/chat/prompt', { text });
+      } catch (e) {
+        showError(e.message);
+      }
+    }
+
+    els.quickConnectBtn.onclick = () => {
+      const st = snapshot?.agy?.status;
+      if (st === 'connected' || st === 'busy') doDisconnect();
+      else doConnect();
+    };
+
+    const handleNewSession = () => {
+      api('/api/session/new', { cwd: els.cwdInput.value.trim() || undefined }).catch((e) => showError(e.message));
+    };
+    els.newSessionBtn.onclick = handleNewSession;
+    els.inlineNewBtn.onclick = handleNewSession;
+
+    els.applyCwdBtn.onclick = () => {
+      const cwd = els.cwdInput.value.trim();
+      if (!cwd) return;
+      if (snapshot?.agy?.status === 'connected') {
+        api('/api/session/new', { cwd }).catch((e) => showError(e.message));
+      } else {
+        doConnect();
+      }
+      closeDrawer();
+    };
+
+    els.sendBtn.onclick = doSend;
+    els.promptInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        if (!els.sendBtn.disabled) doSend();
+      }
+    });
+    els.promptInput.addEventListener('input', () => {
+      els.promptInput.style.height = 'auto';
+      els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 140) + 'px';
+      render();
+    });
+
+    els.pairBtn.onclick = async () => {
+      const token = els.tokenInput.value.trim();
+      if (!token) return;
+      els.authErr.style.display = 'none';
+      try {
+        const res = await fetch('/api/auth/pair', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          els.authErr.textContent = data.error || '验证失败';
+          els.authErr.style.display = 'block';
+          return;
+        }
+        els.authOverlay.classList.remove('show');
+        connectWs();
+      } catch (e) {
+        els.authErr.textContent = e.message;
+        els.authErr.style.display = 'block';
+      }
+    };
+
+    async function connectWs() {
+      try {
+        const res = await api('/api/state');
+        snapshot = res.snapshot;
+        render();
+      } catch {
+        return;
+      }
+
+      if (ws) {
+        try { ws.close(); } catch {}
+      }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.snapshot) {
+            snapshot = msg.snapshot;
+            render();
+          }
+        } catch {}
+      };
+      ws.onclose = (ev) => {
+        if (ev.code === 4001) {
+          els.authOverlay.classList.add('show');
+          return;
+        }
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(connectWs, 2000);
+      };
+    }
+
+    connectWs();
+  </script>
+</body>
+</html>

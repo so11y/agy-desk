@@ -1,0 +1,14 @@
+{
+  "name": "Agy Desk",
+  "id": "com.agydesk.desktop",
+  "version": "0.1.0",
+  "build": 1,
+  "capabilities": {
+    "application": true,
+    "network": {
+      "hosts": ["127.0.0.1", "localhost"]
+    },
+    "clipboard": true,
+    "openUrl": true
+  }
+}
