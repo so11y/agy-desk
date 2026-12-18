@@ -9,7 +9,6 @@ const els = {
   accountName: document.getElementById('accountName'),
   accountEmail: document.getElementById('accountEmail'),
   accountTags: document.getElementById('accountTags'),
-  inlineNewBtn: document.getElementById('inlineNewBtn'),
   agentList: document.getElementById('agentList'),
   cwdInput: document.getElementById('cwdInput'),
   applyCwdBtn: document.getElementById('applyCwdBtn'),
@@ -474,7 +473,6 @@ function render() {
   const busy = agy.status === 'busy';
 
   els.chatTitle.textContent = isOnline ? (agy.sessionTitle || '新对话') : 'Agy Desk';
-  els.inlineNewBtn.disabled = !gatewayOnline || !isOnline || busy;
 
   // Clean top-right Pro pill only
   if (!gatewayOnline) {
@@ -566,10 +564,6 @@ async function doSend() {
     updateSendButton();
   }
 }
-
-els.inlineNewBtn.onclick = () => {
-  api('/api/session/new', {}).catch((e) => showError(e.message));
-};
 
 els.applyCwdBtn.onclick = async () => {
   const cwd = els.cwdInput.value.trim();

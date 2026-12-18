@@ -930,27 +930,9 @@ body.kb-open .composer-card {
 .composer-left {
   display: flex;
   align-items: center;
-  gap: 4px;
   min-width: 0;
   flex: 1;
   overflow: hidden;
-}
-.composer-plus {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: #4b5563;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.composer-plus:hover:not(:disabled) {
-  background: #f3f4f6;
-  color: var(--ink);
 }
 .trigger-caret {
   color: #7b8391;
@@ -960,10 +942,10 @@ body.kb-open .composer-card {
 .model-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   border: none;
   background: transparent;
-  padding: 4px 8px;
+  padding: 4px 6px 4px 2px;
   border-radius: 99px;
   font-size: 13.5px;
   color: var(--ink);
