@@ -44,6 +44,8 @@ interface DevtunnelAuth {
   loggedIn: boolean;
   account: string | null;
   provider: string | null;
+  verificationUrl?: string | null;
+  userCode?: string | null;
   error: string | null;
 }
 
@@ -99,6 +101,7 @@ function App() {
   const connecting = signal(false);
   const qrSrc = signal("");
   let qrKey = "";
+  let lastOpenedDeviceCode = "";
   let closed = false;
   let current: Snapshot | null = null;
 
@@ -216,6 +219,20 @@ function App() {
   const agyState = computed(() => snapshot()?.agy ?? null);
   const tunnelState = computed(() => snapshot()?.tunnel ?? null);
 
+  effect(() => {
+    const auth = tunnelState()?.devtunnelAuth;
+    if (auth?.status === "logging_in" && auth.userCode && auth.verificationUrl) {
+      if (auth.userCode !== lastOpenedDeviceCode) {
+        lastOpenedDeviceCode = auth.userCode;
+        void Clipboard.writeText(auth.userCode).catch(() => {});
+        void openUrl(auth.verificationUrl).catch(() => {});
+        flash(`已打开微软登录页并复制验证码：${auth.userCode}`);
+      }
+    } else if (auth?.status !== "logging_in") {
+      lastOpenedDeviceCode = "";
+    }
+  });
+
   const isAgyConnected = computed(() => {
     const s = agyState()?.status;
     return s === "connected" || s === "busy";
@@ -298,12 +315,33 @@ function App() {
       const data = await api("/api/tunnel/devtunnel/start", {});
       const auth = data.snapshot?.tunnel?.devtunnelAuth;
       if (auth?.status === "logging_in") {
-        flash("已弹出浏览器，请完成微软账号登录（成功后自动开启隧道）");
+        flash("正在获取微软登录验证码，即将自动打开浏览器...");
       } else {
         flash("正在启动微软隧道 (Dev Tunnel)...");
       }
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const onCopyDeviceCode = async () => {
+    const code = tunnelState()?.devtunnelAuth?.userCode;
+    if (!code) return;
+    try {
+      await Clipboard.writeText(code);
+      flash(`已复制验证码：${code}`);
+    } catch {
+      flash("复制失败");
+    }
+  };
+
+  const onOpenDeviceLoginUrl = async () => {
+    const url = tunnelState()?.devtunnelAuth?.verificationUrl;
+    if (!url) return;
+    try {
+      if (!(await openUrl(url)).opened) flash("无法打开浏览器");
+    } catch {
+      flash("无法打开浏览器");
     }
   };
 
@@ -591,11 +629,40 @@ function App() {
 
               <Text class="text-xs text-[#5C6472]">
                 {tunnelState()?.devtunnelAuth?.status === "logging_in"
-                  ? "正在等待浏览器完成微软登录，授权后将自动开启隧道..."
+                  ? "请在打开的微软页面粘贴下方验证码完成登录，成功后自动开启隧道："
                   : tunnelState()?.devtunnelAuth?.loggedIn
                     ? `微软账号已登录${tunnelState()?.devtunnelAuth?.account ? `：${tunnelState()?.devtunnelAuth?.account}` : ""}`
-                    : "首次点击将打开浏览器登录一次微软账号，之后免登一键直连"}
+                    : "首次点击将打开微软登录页并自动复制验证码，之后免登一键直连"}
               </Text>
+
+              {tunnelState()?.devtunnelAuth?.status === "logging_in" ? (
+                <View class="rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] p-3 flex-col gap-2">
+                  <Text class="text-xs text-[#1D4ED8]">
+                    {tunnelState()?.devtunnelAuth?.verificationUrl ?? "正在获取微软登录地址..."}
+                  </Text>
+                  <Text class="text-lg font-semibold text-[#1E3A8A]">
+                    {tunnelState()?.devtunnelAuth?.userCode
+                      ? `验证码：${tunnelState()?.devtunnelAuth?.userCode}`
+                      : "正在获取验证码..."}
+                  </Text>
+                  <View class="flex-row gap-2">
+                    <Button
+                      disabled={!tunnelState()?.devtunnelAuth?.userCode}
+                      onPress={onCopyDeviceCode}
+                      class="flex-1 rounded-lg bg-[#2563EB] px-2.5 py-1.5 items-center disabled:opacity-45"
+                    >
+                      <Text class="text-xs font-medium text-white">复制验证码</Text>
+                    </Button>
+                    <Button
+                      disabled={!tunnelState()?.devtunnelAuth?.verificationUrl}
+                      onPress={onOpenDeviceLoginUrl}
+                      class="flex-1 rounded-lg bg-white border border-[#93C5FD] px-2.5 py-1.5 items-center disabled:opacity-45"
+                    >
+                      <Text class="text-xs font-medium text-[#1D4ED8]">打开登录页</Text>
+                    </Button>
+                  </View>
+                </View>
+              ) : null}
 
               {tunnelState()?.devtunnelAuth?.error ? (
                 <Text class="text-xs text-[#DC2626]">
@@ -610,28 +677,27 @@ function App() {
               ) : null}
 
               <Button
-                disabled={
-                  !serverOnline() ||
-                  !snapshot()?.tunnelTools.devtunnel ||
-                  tunnelState()?.devtunnelAuth?.status === "logging_in"
-                }
+                disabled={!serverOnline() || !snapshot()?.tunnelTools.devtunnel}
                 onPress={
-                  tunnelState()?.mode === "devtunnel" &&
-                  (tunnelState()?.status === "running" || tunnelState()?.status === "starting")
+                  tunnelState()?.devtunnelAuth?.status === "logging_in" ||
+                  (tunnelState()?.mode === "devtunnel" &&
+                    (tunnelState()?.status === "running" || tunnelState()?.status === "starting"))
                     ? onStopTunnel
                     : onStartDevtunnel
                 }
                 class={
-                  tunnelState()?.mode === "devtunnel" &&
-                  (tunnelState()?.status === "running" || tunnelState()?.status === "starting")
+                  tunnelState()?.devtunnelAuth?.status === "logging_in" ||
+                  (tunnelState()?.mode === "devtunnel" &&
+                    (tunnelState()?.status === "running" || tunnelState()?.status === "starting"))
                     ? "rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 items-center disabled:opacity-45"
                     : "rounded-xl bg-[#2563EB] px-3 py-2 items-center disabled:opacity-45"
                 }
               >
                 <Text
                   class={
-                    tunnelState()?.mode === "devtunnel" &&
-                    (tunnelState()?.status === "running" || tunnelState()?.status === "starting")
+                    tunnelState()?.devtunnelAuth?.status === "logging_in" ||
+                    (tunnelState()?.mode === "devtunnel" &&
+                      (tunnelState()?.status === "running" || tunnelState()?.status === "starting"))
                       ? "text-xs font-medium text-[#DC2626]"
                       : "text-xs font-medium text-white"
                   }
@@ -639,7 +705,7 @@ function App() {
                   {!snapshot()?.tunnelTools.devtunnel
                     ? "未检测到内置 devtunnel.exe"
                     : tunnelState()?.devtunnelAuth?.status === "logging_in"
-                      ? "等待浏览器微软登录..."
+                      ? "取消微软登录"
                       : tunnelState()?.mode === "devtunnel" && tunnelState()?.status === "starting"
                         ? "正在连接微软隧道...（点击取消）"
                         : tunnelState()?.mode === "devtunnel" && tunnelState()?.status === "running"

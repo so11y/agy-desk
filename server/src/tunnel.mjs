@@ -10,6 +10,13 @@ export function extractDevtunnelPublicUrl(line) {
   return matches.find((u) => !/-inspect\./i.test(u) && !/:\d+$/.test(u)) || null;
 }
 
+export function parseDevtunnelDeviceCode(text) {
+  const str = String(text || '');
+  const url = str.match(/https:\/\/[^\s]+(?:device|devicelogin)[^\s]*/i)?.[0]?.replace(/[.,;]+$/, '') || null;
+  const code = str.match(/enter\s+the\s+code\s+([A-Z0-9-]{4,20})/i)?.[1] || null;
+  return url && code ? { verificationUrl: url, userCode: code } : null;
+}
+
 export function parseDevtunnelUserOutput(raw) {
   const text = String(raw || '').trim();
   if (!text) return { loggedIn: false, account: null, provider: null };
@@ -93,6 +100,8 @@ export class TunnelManager extends EventEmitter {
       loggedIn: false,
       account: null,
       provider: null,
+      verificationUrl: null,
+      userCode: null,
       error: null,
     };
   }
@@ -247,6 +256,8 @@ export class TunnelManager extends EventEmitter {
         loggedIn: false,
         account: null,
         provider: null,
+        verificationUrl: null,
+        userCode: null,
         error: '未检测到内置 devtunnel.exe',
       };
       this.emitChange();
@@ -263,6 +274,8 @@ export class TunnelManager extends EventEmitter {
         loggedIn: parsed.loggedIn,
         account: parsed.account,
         provider: parsed.provider,
+        verificationUrl: null,
+        userCode: null,
         error: null,
       };
     } catch (err) {
@@ -271,6 +284,8 @@ export class TunnelManager extends EventEmitter {
         loggedIn: false,
         account: null,
         provider: null,
+        verificationUrl: null,
+        userCode: null,
         error: err.message,
       };
     }
@@ -291,13 +306,15 @@ export class TunnelManager extends EventEmitter {
       loggedIn: false,
       account: null,
       provider: 'Microsoft',
+      verificationUrl: null,
+      userCode: null,
       error: null,
     };
     this.emitChange();
 
     let child;
     try {
-      child = spawn(devtunnelPath, ['user', 'login', '--entra', '--use-browser-auth', '-j'], {
+      child = spawn(devtunnelPath, ['user', 'login', '--entra', '-d'], {
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         shell: false,
@@ -309,6 +326,8 @@ export class TunnelManager extends EventEmitter {
         loggedIn: false,
         account: null,
         provider: null,
+        verificationUrl: null,
+        userCode: null,
         error: err.message,
       };
       this.emitChange();
@@ -318,7 +337,17 @@ export class TunnelManager extends EventEmitter {
     this.loginChild = child;
     let out = '';
     const collect = (chunk) => {
+      if (this.loginChild !== child) return;
       out = (out + chunk).slice(-8192);
+      const parsed = parseDevtunnelDeviceCode(out);
+      if (parsed && (this.devtunnelAuth.userCode !== parsed.userCode || this.devtunnelAuth.verificationUrl !== parsed.verificationUrl)) {
+        this.devtunnelAuth = {
+          ...this.devtunnelAuth,
+          verificationUrl: parsed.verificationUrl,
+          userCode: parsed.userCode,
+        };
+        this.emitChange();
+      }
     };
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
@@ -329,7 +358,7 @@ export class TunnelManager extends EventEmitter {
       if (this.loginChild === child) {
         try { child.kill(); } catch {}
       }
-    }, 3 * 60_000);
+    }, 5 * 60_000);
 
     const finalize = async (code, errMsg) => {
       if (this.loginChild !== child) return;
@@ -342,6 +371,8 @@ export class TunnelManager extends EventEmitter {
           loggedIn: false,
           account: null,
           provider: null,
+          verificationUrl: null,
+          userCode: null,
           error: errMsg,
         };
         this.emitChange();
@@ -358,6 +389,8 @@ export class TunnelManager extends EventEmitter {
           loggedIn: false,
           account: null,
           provider: null,
+          verificationUrl: null,
+          userCode: null,
           error: code ? '微软账号登录未完成或已取消，请重试' : null,
         };
         this.emitChange();
@@ -386,6 +419,8 @@ export class TunnelManager extends EventEmitter {
       loggedIn: false,
       account: null,
       provider: null,
+      verificationUrl: null,
+      userCode: null,
       error: null,
     };
     this.emitChange();
@@ -523,7 +558,12 @@ export class TunnelManager extends EventEmitter {
     this.publicUrl = null;
     this.error = null;
     if (this.devtunnelAuth.status === 'logging_in') {
-      this.devtunnelAuth = { ...this.devtunnelAuth, status: 'logged_out' };
+      this.devtunnelAuth = {
+        ...this.devtunnelAuth,
+        status: 'logged_out',
+        verificationUrl: null,
+        userCode: null,
+      };
     }
     this.emitChange();
     return this.snapshot();
