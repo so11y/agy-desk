@@ -3,6 +3,11 @@ import { escapeHtml, renderMarkdown } from './markdown.js';
 const COPY_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
 const CHECK_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
 const CHEVRON_RIGHT_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
+const CHEVRON_DOWN_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+const PLAN_ICON_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>';
+const PLAN_DONE_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="8.5 12.2 10.8 14.5 15.5 9.8"/></svg>';
+const PLAN_RUN_SVG = '<svg class="plan-spin" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+const PLAN_TODO_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/></svg>';
 
 const KIND_LABEL = {
   read: '读取',
@@ -64,9 +69,21 @@ function createBlockDom(block) {
   }
 
   if (block.type === 'plan') {
-    const card = document.createElement('div');
-    card.className = 'plan-card';
-    return { el: card, type: 'plan', lastSig: '' };
+    const det = document.createElement('details');
+    det.className = 'plan-card';
+    det.open = true;
+    const sum = document.createElement('summary');
+    sum.className = 'plan-head';
+    const progress = document.createElement('progress');
+    progress.className = 'plan-progress';
+    progress.value = 0;
+    progress.max = 1;
+    const list = document.createElement('div');
+    list.className = 'plan-list';
+    det.appendChild(sum);
+    det.appendChild(progress);
+    det.appendChild(list);
+    return { el: det, type: 'plan', sum, progress, list, lastSig: '' };
   }
 
   const body = document.createElement('div');
@@ -148,16 +165,34 @@ function updateBlockDom(bRef, block, isMsgStreaming) {
 
   if (block.type === 'plan') {
     const entries = block.entries || [];
+    const total = entries.length;
     const doneCount = entries.filter((e) => e.status === 'completed').length;
-    const rows = entries.map((e) => {
-      const mark = e.status === 'completed' ? '✓' : e.status === 'in_progress' ? '●' : '○';
-      const cls = e.status === 'completed' ? 'done' : e.status === 'in_progress' ? 'active' : '';
-      return `<div class="plan-item ${cls}"><span class="plan-mark">${mark}</span><span>${escapeHtml(e.content)}</span></div>`;
-    }).join('');
-    bRef.el.innerHTML = `
-      <div class="plan-head"><span>执行步骤</span><span>${doneCount} / ${entries.length}</span></div>
-      ${rows}
+    const activeEntry = entries.find((e) => e.status === 'in_progress');
+    const allDone = total > 0 && doneCount === total;
+    const titleText = activeEntry
+      ? activeEntry.content
+      : allDone
+        ? '全部步骤已完成'
+        : '执行计划';
+
+    bRef.el.classList.toggle('all-done', allDone);
+    bRef.progress.max = Math.max(1, total);
+    bRef.progress.value = doneCount;
+    bRef.sum.innerHTML = `
+      <span class="plan-head-left">
+        <span class="plan-head-icon">${PLAN_ICON_SVG}</span>
+        <span class="plan-head-title">${escapeHtml(titleText)}</span>
+      </span>
+      <span class="plan-head-right">
+        <span class="plan-count">${doneCount}/${total}</span>
+        <span class="plan-chevron">${CHEVRON_DOWN_SVG}</span>
+      </span>
     `;
+    bRef.list.innerHTML = entries.map((e) => {
+      const icon = e.status === 'completed' ? PLAN_DONE_SVG : e.status === 'in_progress' ? PLAN_RUN_SVG : PLAN_TODO_SVG;
+      const cls = e.status === 'completed' ? 'done' : e.status === 'in_progress' ? 'active' : '';
+      return `<div class="plan-item ${cls}"><span class="plan-mark">${icon}</span><span class="plan-text">${escapeHtml(e.content)}</span></div>`;
+    }).join('');
     return true;
   }
 
