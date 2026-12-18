@@ -355,7 +355,7 @@ class SessionBuffer extends EventEmitter {
 }
 
 export class AgyAcpHub extends SessionBuffer {
-  constructor({ defaultCwd, appDataDirName = 'agy-desk' }) {
+  constructor({ defaultCwd, appDataDirName = 'agy-desk', isolatedDataPath = null }) {
     super();
     this.generation = 0;
     this.listSequence = 0;
@@ -365,12 +365,14 @@ export class AgyAcpHub extends SessionBuffer {
     this.defaultCwd = normalizeWinPath(defaultCwd);
     this.appDataDirName = appDataDirName;
     this.geminiRoot = path.join(os.homedir(), '.gemini');
-    this.isolatedDataPath = path.join(this.geminiRoot, appDataDirName);
+    this.isolatedDataPath = isolatedDataPath || path.join(this.geminiRoot, appDataDirName);
     this.projectsFile = path.join(this.isolatedDataPath, 'agy-desk-projects.json');
     this.archivedFile = path.join(this.isolatedDataPath, 'agy-desk-archived.json');
+    this.settingsFile = path.join(this.isolatedDataPath, 'agy-desk-settings.json');
 
     this.pinnedProjects = this.loadPinnedProjects();
     this.archivedSessionIds = this.loadArchivedSessionIds();
+    this.defaultApprovalPolicy = this.loadSettings().defaultApprovalPolicy;
     this.cwd = this.pinnedProjects[0] || this.defaultCwd;
     this.status = 'disconnected'; // disconnected | connecting | connected | busy | error
     this.error = null;
@@ -380,7 +382,7 @@ export class AgyAcpHub extends SessionBuffer {
     this.sessionId = null;
     this.sessionTitle = '新对话';
     this.sessions = [];
-    this.approvalPolicy = 'ask'; // ask | turbo (resets to 'ask' on server restart)
+    this.approvalPolicy = this.defaultApprovalPolicy; // ask | turbo
     this.queuedPrompts = [];
     this.pendingPermissions = new Map();
     this.child = null;
@@ -466,6 +468,49 @@ export class AgyAcpHub extends SessionBuffer {
     const tmp = `${this.archivedFile}.tmp.${process.pid}.${Date.now()}`;
     fs.writeFileSync(tmp, JSON.stringify([...this.archivedSessionIds], null, 2), 'utf8');
     fs.renameSync(tmp, this.archivedFile);
+  }
+
+  loadSettings() {
+    try {
+      if (fs.existsSync(this.settingsFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.settingsFile, 'utf8'));
+        if (parsed && typeof parsed === 'object') {
+          return {
+            defaultApprovalPolicy: parsed.defaultApprovalPolicy === 'turbo' ? 'turbo' : 'ask',
+          };
+        }
+      }
+    } catch {
+      // ignore corrupt settings file
+    }
+    return { defaultApprovalPolicy: 'ask' };
+  }
+
+  saveSettings(data = { defaultApprovalPolicy: this.defaultApprovalPolicy }) {
+    fs.mkdirSync(this.isolatedDataPath, { recursive: true });
+    const tmp = `${this.settingsFile}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+      fs.renameSync(tmp, this.settingsFile);
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
+  }
+
+  setDefaultApprovalPolicy(policy) {
+    if (policy !== 'ask' && policy !== 'turbo') {
+      throw Object.assign(new Error('无效的默认授权模式'), { status: 400 });
+    }
+    const defaultChanged = this.defaultApprovalPolicy !== policy;
+    const liveChanged = this.approvalPolicy !== policy;
+    this.saveSettings({ defaultApprovalPolicy: policy });
+    this.defaultApprovalPolicy = policy;
+    if (liveChanged || (policy === 'turbo' && this.pendingPermissions.size > 0)) {
+      return this.setApprovalPolicy(policy);
+    }
+    if (defaultChanged) this.emitChange('config_changed');
+    return this.snapshot();
   }
 
   archiveSession(sessionId, archived = true) {
@@ -616,6 +661,7 @@ export class AgyAcpHub extends SessionBuffer {
       cwd: this.cwd,
       configOptions: this.configOptions,
       approvalPolicy: this.approvalPolicy,
+      defaultApprovalPolicy: this.defaultApprovalPolicy,
       queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt }) => ({ id, text: text.slice(0, 240), createdAt })),
       sessions: activeSessions,
       projects: this.buildProjectsTree(),

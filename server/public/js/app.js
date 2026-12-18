@@ -29,6 +29,14 @@ const els = {
   sheetBackdrop: document.getElementById('sheetBackdrop'),
   closeSheetBtn: document.getElementById('closeSheetBtn'),
   configSheetBody: document.getElementById('configSheetBody'),
+  settingsTrigger: document.getElementById('settingsTrigger'),
+  sidebarAcpDot: document.getElementById('sidebarAcpDot'),
+  sidebarAcpText: document.getElementById('sidebarAcpText'),
+  settingsBackdrop: document.getElementById('settingsBackdrop'),
+  closeSettingsBtn: document.getElementById('closeSettingsBtn'),
+  settingsAcpDesc: document.getElementById('settingsAcpDesc'),
+  settingsAcpBtn: document.getElementById('settingsAcpBtn'),
+  defaultTurboToggle: document.getElementById('defaultTurboToggle'),
   sidebar: document.getElementById('sidebar'),
   backdrop: document.getElementById('backdrop'),
   menuBtn: document.getElementById('menuBtn'),
@@ -51,6 +59,8 @@ let reconnectTimer = null;
 let gatewayOnline = true;
 let checkingOnline = false;
 let submitting = false;
+let acpBusyAction = false;
+let savingSettings = false;
 let authGen = 0;
 const pendingRequests = new Set();
 
@@ -119,16 +129,64 @@ els.menuBtn.onclick = () => {
 els.backdrop.onclick = closeDrawer;
 
 function openSheet() {
-  els.promptInput.blur();
+  els.promptInput.blur?.();
+  closeSettings();
   els.sheetBackdrop.classList.add('show');
 }
 function closeSheet() {
   els.sheetBackdrop.classList.remove('show');
 }
+function openSettings() {
+  els.promptInput.blur?.();
+  closeDrawer();
+  closeSheet();
+  els.accountPopover.classList.remove('show');
+  els.approvalPopover.classList.remove('show');
+  els.settingsBackdrop.classList.add('show');
+}
+function closeSettings() {
+  els.settingsBackdrop.classList.remove('show');
+}
 els.modelTrigger.onclick = () => openSheet();
 els.closeSheetBtn.onclick = closeSheet;
 els.sheetBackdrop.onclick = (e) => {
   if (e.target === els.sheetBackdrop) closeSheet();
+};
+els.settingsTrigger.onclick = () => openSettings();
+els.closeSettingsBtn.onclick = closeSettings;
+els.settingsBackdrop.onclick = (e) => {
+  if (e.target === els.settingsBackdrop) closeSettings();
+};
+els.settingsAcpBtn.onclick = async () => {
+  if (acpBusyAction || !gatewayOnline || !snapshot) return;
+  const st = snapshot.agy.status;
+  if (st === 'connecting') return;
+  acpBusyAction = true;
+  renderSettings(snapshot.agy);
+  try {
+    if (st === 'connected' || st === 'busy') await doDisconnect();
+    else await doConnect();
+  } finally {
+    acpBusyAction = false;
+    if (snapshot) renderSettings(snapshot.agy);
+  }
+};
+els.defaultTurboToggle.onchange = async () => {
+  if (savingSettings || !gatewayOnline || !snapshot) {
+    if (snapshot) els.defaultTurboToggle.checked = snapshot.agy.defaultApprovalPolicy === 'turbo';
+    return;
+  }
+  const desired = els.defaultTurboToggle.checked ? 'turbo' : 'ask';
+  savingSettings = true;
+  renderSettings(snapshot.agy);
+  try {
+    await api('/api/settings', { defaultApprovalPolicy: desired });
+  } catch (err) {
+    showError(err.message);
+  } finally {
+    savingSettings = false;
+    if (snapshot) renderSettings(snapshot.agy);
+  }
 };
 
 els.tierBtn.onclick = (e) => {
@@ -587,6 +645,7 @@ function render() {
   }
 
   renderConfigSheet(agy.configOptions);
+  renderSettings(agy);
   renderSidebar(agy, isOnline);
   timeline.renderMessages(agy, isOnline);
   renderPermissions(agy.pendingPermissions);
@@ -594,10 +653,53 @@ function render() {
   updateSendButton();
 }
 
+function renderSettings(agy) {
+  const st = agy.status;
+  const isOnline = st === 'connected' || st === 'busy';
+  const isConnecting = st === 'connecting';
+
+  els.sidebarAcpDot.className = 'status-dot' +
+    (st === 'busy' ? ' busy' : st === 'connected' ? ' online' : st === 'error' ? ' error' : '');
+  els.sidebarAcpText.textContent = !gatewayOnline ? '网关离线'
+    : st === 'busy' ? '运行中'
+    : st === 'connected' ? '已连接'
+    : isConnecting ? '连接中'
+    : st === 'error' ? '异常'
+    : '未连接';
+
+  els.settingsAcpDesc.textContent = !gatewayOnline ? '当前与电脑端网关断开，恢复后可操作'
+    : st === 'busy' ? '已连接 · 正在生成回复，断开将中止当前任务'
+    : st === 'connected' ? '已连接 · 可随时断开释放本机 ACP 进程'
+    : isConnecting ? '正在建立本机 ACP 连接...'
+    : st === 'error' ? '连接异常 · 点击重新连接 Antigravity'
+    : '未连接 · 点击启动并连接本机 Antigravity';
+
+  els.settingsAcpBtn.disabled = !gatewayOnline || isConnecting || acpBusyAction;
+  els.settingsAcpBtn.className = 'setting-action-btn ' + (isOnline ? 'disconnect' : 'connect');
+  els.settingsAcpBtn.textContent = acpBusyAction ? (isOnline ? '断开中...' : '连接中...')
+    : isConnecting ? '连接中...'
+    : isOnline ? '断开连接'
+    : '连接';
+
+  if (!savingSettings) {
+    els.defaultTurboToggle.checked = agy.defaultApprovalPolicy === 'turbo';
+  }
+  els.defaultTurboToggle.disabled = !gatewayOnline || savingSettings;
+}
+
 async function doConnect() {
   try {
     showError('');
     await api('/api/agents/agy/connect', {});
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+async function doDisconnect() {
+  try {
+    showError('');
+    await api('/api/agents/agy/disconnect', {});
   } catch (e) {
     showError(e.message);
   }
@@ -710,6 +812,7 @@ function requirePairing() {
   els.approvalPopover.classList.remove('show');
   closeDrawer();
   closeSheet();
+  closeSettings();
   els.authOverlay.classList.add('show');
 }
 

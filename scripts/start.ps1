@@ -113,7 +113,7 @@ try {
   [IO.Directory]::CreateDirectory($dataDir) | Out-Null
   Protect-GatewayPath $dataDir -Directory -IncludeSystem
   # The shared OAuth hard link belongs to the CLI. Do not reset its file ACL.
-  foreach ($name in 'agy-desk-pairing.json', 'agy-desk-tunnel.json', 'agy-desk-projects.json') {
+  foreach ($name in 'agy-desk-pairing.json', 'agy-desk-tunnel.json', 'agy-desk-projects.json', 'agy-desk-settings.json') {
     $file = Join-Path $dataDir $name
     if (Test-Path -LiteralPath $file) {
       Protect-GatewayPath $file -IncludeSystem:($name -ne 'agy-desk-projects.json')

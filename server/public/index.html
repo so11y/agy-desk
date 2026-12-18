@@ -23,6 +23,21 @@
         <h2 class="section-title">项目与历史对话</h2>
         <div class="project-tree" id="projectTree"></div>
       </nav>
+      <footer class="sidebar-footer">
+        <button class="sidebar-settings-btn" id="settingsTrigger" aria-controls="settingsPanel">
+          <span class="sidebar-settings-left">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span>设置</span>
+          </span>
+          <span class="sidebar-acp-status">
+            <span class="status-dot" id="sidebarAcpDot"></span>
+            <span id="sidebarAcpText">未连接</span>
+          </span>
+        </button>
+      </footer>
     </aside>
     <main class="main">
       <header class="topbar">
@@ -108,6 +123,35 @@
         <button class="mini-action" id="closeSheetBtn">完成</button>
       </header>
       <div class="config-options" id="configSheetBody"></div>
+    </section>
+  </div>
+
+  <div class="sheet-backdrop" id="settingsBackdrop">
+    <section class="sheet-panel" id="settingsPanel" role="dialog" aria-label="设置">
+      <div class="sheet-handle"></div>
+      <header class="sheet-head">
+        <h3>设置</h3>
+        <button class="mini-action" id="closeSettingsBtn">完成</button>
+      </header>
+      <div class="settings-list">
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-title">Antigravity (ACP)</div>
+            <div class="setting-desc" id="settingsAcpDesc">未连接</div>
+          </div>
+          <button class="setting-action-btn" id="settingsAcpBtn">连接</button>
+        </div>
+        <label class="setting-row setting-toggle-row" for="defaultTurboToggle">
+          <div class="setting-info">
+            <div class="setting-title">默认开启 Turbo</div>
+            <div class="setting-desc">重启后默认自动放行单次权限审批，仍可在输入框随时切换</div>
+          </div>
+          <span class="switch">
+            <input type="checkbox" role="switch" id="defaultTurboToggle" aria-label="默认开启 Turbo">
+            <span class="switch-track"></span>
+          </span>
+        </label>
+      </div>
     </section>
   </div>
 

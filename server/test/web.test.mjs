@@ -119,3 +119,34 @@ test('chat routes pass expected IDs and stale queue removal returns 404', async 
   assert.equal(stale.status, 404);
   assert.equal(stale.data.error, '排队消息已执行或不存在');
 });
+
+test('settings sheet toggles default Turbo and connects or disconnects ACP', async () => {
+  const { elements, requests } = browser();
+  requests.shift().reply({ snapshot: { ...snapshot(1), agy: { ...snapshot(1).agy, status: 'connected', defaultApprovalPolicy: 'ask' } } });
+  await tick();
+  assert.equal(elements.defaultTurboToggle.checked, false);
+  assert.equal(elements.settingsAcpBtn.textContent, '断开连接');
+
+  elements.defaultTurboToggle.checked = true;
+  const save = elements.defaultTurboToggle.onchange();
+  const req1 = requests.shift();
+  assert.equal(req1.path, '/api/settings');
+  assert.deepEqual(JSON.parse(req1.opts.body), { defaultApprovalPolicy: 'turbo' });
+  req1.reply({ ok: true, snapshot: { ...snapshot(2), agy: { ...snapshot(2).agy, status: 'connected', defaultApprovalPolicy: 'turbo', approvalPolicy: 'turbo' } } });
+  await save;
+  assert.equal(elements.defaultTurboToggle.checked, true);
+
+  const disc = elements.settingsAcpBtn.onclick();
+  const req2 = requests.shift();
+  assert.equal(req2.path, '/api/agents/agy/disconnect');
+  req2.reply({ ok: true, snapshot: { ...snapshot(3), agy: { ...snapshot(3).agy, status: 'disconnected', defaultApprovalPolicy: 'turbo' } } });
+  await disc;
+  assert.equal(elements.settingsAcpBtn.textContent, '连接');
+
+  const conn = elements.settingsAcpBtn.onclick();
+  const req3 = requests.shift();
+  assert.equal(req3.path, '/api/agents/agy/connect');
+  req3.reply({ ok: true, snapshot: { ...snapshot(4), agy: { ...snapshot(4).agy, status: 'connected', defaultApprovalPolicy: 'turbo' } } });
+  await conn;
+  assert.equal(elements.settingsAcpBtn.textContent, '断开连接');
+});

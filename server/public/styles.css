@@ -122,10 +122,8 @@ button.icon-btn:hover:not(:disabled) {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  padding: 14px;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
-  overscroll-behavior: contain;
+  padding: 14px 14px 10px;
+  overflow: hidden;
   flex-shrink: 0;
 }
 
@@ -142,7 +140,62 @@ button.icon-btn:hover:not(:disabled) {
 .project-input { display: flex; gap: 6px; }
 .project-input input { font-size: 13px; min-width: 0; }
 .project-input button { flex-shrink: 0; }
-.project-history { flex: 1; min-height: 0; }
+.project-history {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+.sidebar-footer {
+  flex-shrink: 0;
+  padding-top: 10px;
+  padding-bottom: env(safe-area-inset-bottom);
+  border-top: 1px solid var(--border);
+}
+.sidebar-settings-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 10px;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.sidebar-settings-btn:hover:not(:disabled) {
+  background: var(--surface);
+  border-color: transparent;
+}
+.sidebar-settings-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-2);
+}
+.sidebar-settings-btn:hover:not(:disabled) .sidebar-settings-left { color: var(--ink); }
+.sidebar-acp-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--ink-3);
+  font-weight: 450;
+}
+.status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #cbd5e1;
+  flex-shrink: 0;
+}
+.status-dot.online { background: var(--ok); }
+.status-dot.busy { background: var(--accent); }
+.status-dot.error { background: var(--danger); }
 .project-hint { font-size: 12px; padding: 4px 2px; }
 .session-hint { font-size: 12px; padding: 3px 18px; }
 
@@ -1334,6 +1387,109 @@ body.kb-open .composer-card {
   border-color: #93c5fd;
   color: var(--accent);
   font-weight: 600;
+}
+
+/* Settings Sheet */
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--sidebar);
+}
+.setting-toggle-row { cursor: pointer; }
+.setting-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.setting-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.setting-desc {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+.setting-action-btn {
+  flex-shrink: 0;
+  min-width: 78px;
+  padding: 7px 14px;
+  border-radius: 99px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.setting-action-btn.connect {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.setting-action-btn.connect:hover:not(:disabled) {
+  background: #2563eb;
+  border-color: #2563eb;
+}
+.setting-action-btn.disconnect {
+  background: var(--bg);
+  border-color: var(--border-strong);
+  color: var(--ink-2);
+}
+.setting-action-btn.disconnect:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+}
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  cursor: pointer;
+}
+.switch-track {
+  width: 44px;
+  height: 26px;
+  border-radius: 99px;
+  background: #d1d5db;
+  position: relative;
+  transition: background 0.16s ease;
+}
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: transform 0.16s ease;
+}
+.switch input:checked + .switch-track {
+  background: var(--accent);
+}
+.switch input:checked + .switch-track::after {
+  transform: translateX(18px);
+}
+.switch input:disabled + .switch-track {
+  opacity: 0.45;
 }
 
 .auth-overlay {

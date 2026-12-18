@@ -7,6 +7,8 @@ import { fixtureDir } from './fixtures.mjs';
 
 class TestHub extends AgyAcpHub {
   loadPinnedProjects() { return [this.defaultCwd]; }
+  loadArchivedSessionIds() { return new Set(); }
+  loadSettings() { return { defaultApprovalPolicy: 'ask' }; }
   readAccountProfile() { return null; }
   refreshSessionsSafe() {}
   constructor() {
@@ -191,4 +193,27 @@ test('queue budget counts UTF-8 bytes, exposes 240 characters, drains unabridged
   await new Promise(setImmediate);
   assert.equal(hub.started.length, 2);
   assert.equal(hub.queuedPrompts.length, 0);
+});
+
+test('default Turbo setting persists atomically, applies immediately, and broadcasts changes', t => {
+  const dir = fixtureDir(t);
+  const hub = new AgyAcpHub({ defaultCwd: dir, isolatedDataPath: dir });
+  const events = [];
+  hub.on('change', ev => events.push(ev.type));
+  assert.throws(() => hub.setDefaultApprovalPolicy('invalid'), { status: 400 });
+  hub.setApprovalPolicy('turbo');
+  events.length = 0;
+  hub.setDefaultApprovalPolicy('turbo');
+  assert.deepEqual(events, ['config_changed']);
+  assert.equal(hub.snapshot().defaultApprovalPolicy, 'turbo');
+  assert.deepEqual(hub.loadSettings(), { defaultApprovalPolicy: 'turbo' });
+
+  const reloaded = new AgyAcpHub({ defaultCwd: dir, isolatedDataPath: dir });
+  assert.equal(reloaded.defaultApprovalPolicy, 'turbo');
+  assert.equal(reloaded.approvalPolicy, 'turbo');
+
+  hub.setDefaultApprovalPolicy('ask');
+  assert.equal(hub.approvalPolicy, 'ask');
+  assert.equal(hub.defaultApprovalPolicy, 'ask');
+  assert.deepEqual(hub.loadSettings(), { defaultApprovalPolicy: 'ask' });
 });
