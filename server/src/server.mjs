@@ -50,7 +50,7 @@ function isHttps(req) {
 }
 
 function pairingCookie(req, token) {
-  return 'agy_desk_token=' + encodeURIComponent(token) + '; Path=/; HttpOnly; SameSite=Lax' +
+  return 'agy_desk_token=' + encodeURIComponent(token) + '; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax' +
     (isHttps(req) ? '; Secure' : '');
 }
 
