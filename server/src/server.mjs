@@ -243,6 +243,8 @@ const server = http.createServer(async (req, res) => {
       await hub.newSession(body.cwd);
     } else if (pathname === '/api/session/load') {
       await hub.loadSession(body.sessionId, body.cwd, body.title);
+    } else if (pathname === '/api/session/archive') {
+      hub.archiveSession(body.sessionId, body.archived !== false);
     } else if (pathname === '/api/session/config') {
       await hub.setConfigOption(body.configId, body.value);
     } else if (pathname === '/api/session/approval-policy') {

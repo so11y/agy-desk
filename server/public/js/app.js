@@ -9,7 +9,6 @@ const els = {
   accountName: document.getElementById('accountName'),
   accountEmail: document.getElementById('accountEmail'),
   accountTags: document.getElementById('accountTags'),
-  agentList: document.getElementById('agentList'),
   cwdInput: document.getElementById('cwdInput'),
   applyCwdBtn: document.getElementById('applyCwdBtn'),
   projectTree: document.getElementById('projectTree'),
@@ -42,6 +41,9 @@ const els = {
 const SHIELD_ASK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
 const SHIELD_TURBO_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
 const SEND_ARROW_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
+const SESSION_SPINNER_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+const ARCHIVE_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/></svg>';
+const RESTORE_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>';
 
 let snapshot = null;
 let ws = null;
@@ -338,57 +340,111 @@ function renderConfigSheet(configOptions) {
   }
 }
 
+function formatShortAge(iso) {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return '刚刚';
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  const day = Math.floor(hr / 24);
+  if (day < 30) return `${day}d`;
+  const d = new Date(ts);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+function buildSessionRow(s, agy, isOnline, { archived = false } = {}) {
+  const isCurrent = s.sessionId === agy.sessionId;
+  const isRunning = isCurrent && agy.status === 'busy';
+
+  const row = document.createElement('div');
+  row.className = `session-row ${isCurrent ? 'active' : ''}`;
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'session-item';
+  btn.disabled = !gatewayOnline || !isOnline || (agy.status === 'busy' && !isCurrent);
+
+  const main = document.createElement('span');
+  main.className = 'session-main';
+  if (isRunning) {
+    const spin = document.createElement('span');
+    spin.className = 'session-spinner';
+    spin.title = '执行中';
+    spin.innerHTML = SESSION_SPINNER_SVG;
+    main.appendChild(spin);
+  }
+  const titleEl = document.createElement('span');
+  titleEl.className = 'session-title';
+  titleEl.textContent = s.title || s.sessionId;
+  main.appendChild(titleEl);
+  btn.appendChild(main);
+
+  const age = formatShortAge(s.updatedAt);
+  if (age) {
+    const timeEl = document.createElement('span');
+    timeEl.className = 'session-time';
+    timeEl.textContent = age;
+    btn.appendChild(timeEl);
+  }
+
+  btn.onclick = async () => {
+    if (isCurrent) {
+      closeDrawer();
+      return;
+    }
+    try {
+      await api('/api/session/load', { sessionId: s.sessionId, cwd: s.cwd, title: s.title });
+      closeDrawer();
+    } catch (e) {
+      showError(e.message);
+    }
+  };
+  row.appendChild(btn);
+
+  if (!isRunning) {
+    const actionBtn = document.createElement('button');
+    actionBtn.type = 'button';
+    actionBtn.className = 'session-action-btn';
+    actionBtn.title = archived ? '取消归档' : '归档会话';
+    actionBtn.setAttribute('aria-label', archived ? '取消归档' : '归档会话');
+    actionBtn.innerHTML = archived ? RESTORE_ICON_SVG : ARCHIVE_ICON_SVG;
+    actionBtn.disabled = !gatewayOnline;
+    actionBtn.onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        await api('/api/session/archive', { sessionId: s.sessionId, archived: !archived });
+      } catch (err) {
+        showError(err.message);
+      }
+    };
+    row.appendChild(actionBtn);
+  }
+
+  return row;
+}
+
 function renderSidebar(agy, isOnline) {
   const sidebarKey = JSON.stringify({
     gatewayOnline,
-    agents: snapshot.agents,
     status: agy.status,
     sessionId: agy.sessionId,
     cwd: agy.cwd,
     projects: agy.projects,
+    archivedSessions: agy.archivedSessions || [],
+    minuteBucket: Math.floor(Date.now() / 60_000),
   });
   if (sidebarKey === lastSidebarKey) return;
   lastSidebarKey = sidebarKey;
 
-  els.agentList.innerHTML = '';
-  for (const a of snapshot.agents) {
-    const card = document.createElement('div');
-    const active = a.id === 'agy' && isOnline;
-    card.className = `agent-card ${active ? 'active' : ''} ${a.enabled ? '' : 'disabled'}`;
-    const badgeHtml = a.enabled
-      ? (active ? '<span class="badge ok">已连接</span>' : `<span class="badge">${a.found ? '就绪' : '未安装'}</span>`)
-      : '<span class="badge">暂未启用</span>';
-
-    card.innerHTML = `
-      <div class="agent-row">
-        <span class="agent-name">${escapeHtml(a.name)} (${escapeHtml(a.cli)})</span>
-        ${badgeHtml}
-      </div>
-      <div class="agent-meta">${escapeHtml(a.path || 'PATH 中未检测到')}</div>
-    `;
-
-    const btn = document.createElement('button');
-    if (!a.enabled) {
-      btn.textContent = 'Codex 暂未启用';
-      btn.disabled = true;
-    } else if (active) {
-      btn.textContent = '断开连接';
-      btn.className = 'danger';
-      btn.disabled = !gatewayOnline;
-      btn.onclick = () => doDisconnect();
-    } else {
-      btn.textContent = agy.status === 'connecting' ? '连接中...' : '连接 Antigravity';
-      btn.className = 'primary';
-      btn.disabled = !gatewayOnline || !a.found || agy.status === 'connecting';
-      btn.onclick = () => { doConnect(); closeDrawer(); };
-    }
-    card.appendChild(btn);
-    els.agentList.appendChild(card);
-  }
-
+  const prevArchivedOpen = Boolean(els.projectTree.querySelector?.('.archived-section')?.open);
   els.projectTree.innerHTML = '';
   const projects = agy.projects || [];
-  if (projects.length === 0) {
+  const archived = agy.archivedSessions || [];
+  if (projects.length === 0 && archived.length === 0) {
     els.projectTree.innerHTML = '<div class="project-hint muted">暂无项目目录</div>';
     return;
   }
@@ -430,22 +486,27 @@ function renderSidebar(agy, isOnline) {
       group.appendChild(hint);
     } else {
       for (const s of proj.sessions) {
-        const btn = document.createElement('button');
-        btn.className = `session-item ${s.sessionId === agy.sessionId ? 'active' : ''}`;
-        btn.textContent = s.title || s.sessionId;
-        btn.disabled = !gatewayOnline || !isOnline || agy.status === 'busy';
-        btn.onclick = async () => {
-          try {
-            await api('/api/session/load', { sessionId: s.sessionId, cwd: s.cwd, title: s.title });
-            closeDrawer();
-          } catch (e) {
-            showError(e.message);
-          }
-        };
-        group.appendChild(btn);
+        group.appendChild(buildSessionRow(s, agy, isOnline, { archived: false }));
       }
     }
     els.projectTree.appendChild(group);
+  }
+
+  if (archived.length > 0) {
+    const details = document.createElement('details');
+    details.className = 'archived-section';
+    if (prevArchivedOpen) details.open = true;
+    const summary = document.createElement('summary');
+    summary.className = 'archived-summary';
+    summary.textContent = `已归档 (${archived.length})`;
+    details.appendChild(summary);
+    const list = document.createElement('div');
+    list.className = 'archived-list';
+    for (const s of archived) {
+      list.appendChild(buildSessionRow(s, agy, isOnline, { archived: true }));
+    }
+    details.appendChild(list);
+    els.projectTree.appendChild(details);
   }
 }
 
@@ -537,14 +598,6 @@ async function doConnect() {
   try {
     showError('');
     await api('/api/agents/agy/connect', {});
-  } catch (e) {
-    showError(e.message);
-  }
-}
-
-async function doDisconnect() {
-  try {
-    await api('/api/agents/agy/disconnect', {});
   } catch (e) {
     showError(e.message);
   }
@@ -651,7 +704,6 @@ function requirePairing() {
   els.queueTray.replaceChildren();
   els.queueTray.hidden = true;
   els.projectTree.replaceChildren();
-  els.agentList.replaceChildren();
   els.configSheetBody.replaceChildren();
   lastSidebarKey = lastPermKey = lastConfigKey = lastQueueKey = '';
   els.accountPopover.classList.remove('show');
@@ -747,7 +799,10 @@ setInterval(() => {
     checkOnlineAndSync(true);
   }
 }, 10_000);
-setInterval(timeline.refreshTimes, 30_000);
+setInterval(() => {
+  timeline.refreshTimes();
+  if (snapshot) renderSidebar(snapshot.agy, snapshot.agy.status === 'connected' || snapshot.agy.status === 'busy');
+}, 30_000);
 
 // Trigger immediate online check whenever page returns to foreground (onshow)
 document.addEventListener('visibilitychange', () => {

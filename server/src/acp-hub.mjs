@@ -367,8 +367,10 @@ export class AgyAcpHub extends SessionBuffer {
     this.geminiRoot = path.join(os.homedir(), '.gemini');
     this.isolatedDataPath = path.join(this.geminiRoot, appDataDirName);
     this.projectsFile = path.join(this.isolatedDataPath, 'agy-desk-projects.json');
+    this.archivedFile = path.join(this.isolatedDataPath, 'agy-desk-archived.json');
 
     this.pinnedProjects = this.loadPinnedProjects();
+    this.archivedSessionIds = this.loadArchivedSessionIds();
     this.cwd = this.pinnedProjects[0] || this.defaultCwd;
     this.status = 'disconnected'; // disconnected | connecting | connected | busy | error
     this.error = null;
@@ -445,6 +447,41 @@ export class AgyAcpHub extends SessionBuffer {
     }
   }
 
+  loadArchivedSessionIds() {
+    try {
+      if (fs.existsSync(this.archivedFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.archivedFile, 'utf8'));
+        if (Array.isArray(parsed)) {
+          return new Set(parsed.filter((id) => typeof id === 'string' && id));
+        }
+      }
+    } catch {
+      // ignore corrupt archive file
+    }
+    return new Set();
+  }
+
+  saveArchivedSessionIds() {
+    fs.mkdirSync(this.isolatedDataPath, { recursive: true });
+    const tmp = `${this.archivedFile}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, JSON.stringify([...this.archivedSessionIds], null, 2), 'utf8');
+    fs.renameSync(tmp, this.archivedFile);
+  }
+
+  archiveSession(sessionId, archived = true) {
+    if (typeof sessionId !== 'string' || !sessionId) {
+      throw Object.assign(new Error('无效的会话 ID'), { status: 400 });
+    }
+    if (archived && this.turn && this.turn.sessionId === sessionId) {
+      throw conflict('正在运行的会话暂不可归档');
+    }
+    if (archived) this.archivedSessionIds.add(sessionId);
+    else this.archivedSessionIds.delete(sessionId);
+    this.saveArchivedSessionIds();
+    this.emitChange('sessions');
+    return this.snapshot();
+  }
+
   addProject(cwd, notify = true) {
     const resolved = this.resolveWorkingDir(cwd);
     const key = pathKey(resolved);
@@ -492,8 +529,22 @@ export class AgyAcpHub extends SessionBuffer {
     ensureGroup(this.cwd, true);
 
     for (const s of this.sessions) {
+      if (this.archivedSessionIds.has(s.sessionId)) continue;
       const group = ensureGroup(s.cwd || this.cwd, false);
       group.sessions.push(s);
+    }
+
+    // Ensure a newly created active session is visible immediately (e.g. to show its running spinner).
+    if (this.sessionId && !this.archivedSessionIds.has(this.sessionId)) {
+      const activeGroup = ensureGroup(this.cwd, true);
+      if (!activeGroup.sessions.some((s) => s.sessionId === this.sessionId)) {
+        activeGroup.sessions.unshift({
+          sessionId: this.sessionId,
+          title: this.sessionTitle || '新对话',
+          cwd: this.cwd,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     }
 
     const groups = Array.from(map.values());
@@ -505,6 +556,20 @@ export class AgyAcpHub extends SessionBuffer {
       return a.name.localeCompare(b.name);
     });
     return groups;
+  }
+
+  buildArchivedSessions() {
+    const items = this.sessions
+      .filter((s) => this.archivedSessionIds.has(s.sessionId))
+      .map((s) => ({
+        sessionId: s.sessionId,
+        title: s.title,
+        cwd: s.cwd,
+        projectName: folderLabel(s.cwd || this.cwd),
+        updatedAt: s.updatedAt || '',
+      }));
+    items.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return items;
   }
 
   readAccountProfile() {
@@ -554,6 +619,7 @@ export class AgyAcpHub extends SessionBuffer {
       queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt }) => ({ id, text: text.slice(0, 240), createdAt })),
       sessions: activeSessions,
       projects: this.buildProjectsTree(),
+      archivedSessions: this.buildArchivedSessions(),
       messages: this.messages,
       pendingPermissions: Array.from(this.pendingPermissions.values()).map((p) => ({
         id: p.id,
