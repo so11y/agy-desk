@@ -454,14 +454,14 @@ function App() {
                   onPress={onToggleAgy}
                   class={
                     isAgyConnected()
-                      ? "rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-2 items-center"
-                      : "rounded-xl bg-[#1F2329] px-4 py-2 items-center disabled:opacity-45"
+                      ? "rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-4 py-2 items-center"
+                      : "rounded-xl bg-[#2563EB] px-4 py-2 items-center disabled:opacity-45"
                   }
                 >
                   <Text
                     class={
                       isAgyConnected()
-                        ? "text-sm font-medium text-[#DC2626]"
+                        ? "text-sm font-medium text-[#1F2329]"
                         : "text-sm font-medium text-white"
                     }
                   >
@@ -699,7 +699,7 @@ function App() {
                     tunnelState()?.devtunnelAuth?.status === "logging_in" ||
                     (tunnelState()?.mode === "devtunnel" &&
                       (tunnelState()?.status === "running" || tunnelState()?.status === "starting"))
-                      ? "rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 items-center disabled:opacity-45"
+                      ? "rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-2 items-center disabled:opacity-45"
                       : "rounded-xl bg-[#2563EB] px-3 py-2 items-center disabled:opacity-45"
                   }
                 >
@@ -708,7 +708,7 @@ function App() {
                       tunnelState()?.devtunnelAuth?.status === "logging_in" ||
                       (tunnelState()?.mode === "devtunnel" &&
                         (tunnelState()?.status === "running" || tunnelState()?.status === "starting"))
-                        ? "text-xs font-medium text-[#DC2626]"
+                        ? "text-xs font-medium text-[#1F2329]"
                         : "text-xs font-medium text-white"
                     }
                   >
