@@ -18,6 +18,7 @@ const STATIC_FILES = new Map([
   ['/js/app.js', ['public/js/app.js', JS]],
   ['/js/markdown.js', ['public/js/markdown.js', JS]],
   ['/js/timeline.js', ['public/js/timeline.js', JS]],
+  ['/assets/gemini.svg', ['public/assets/gemini.svg', 'image/svg+xml; charset=utf-8']],
   ['/vendor/marked.esm.js', ['node_modules/marked/lib/marked.esm.js', JS]],
   ['/vendor/purify.es.mjs', ['node_modules/dompurify/dist/purify.es.mjs', JS]],
   ['/vendor/highlight.es.min.js', ['node_modules/@highlightjs/cdn-assets/es/highlight.min.js', JS]],
@@ -194,7 +195,7 @@ const server = http.createServer(async (req, res) => {
       res.on('close', () => stream.destroy());
       res.setHeader('Content-Type', contentType);
       res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', pathname.startsWith('/vendor/') ? 'public, max-age=86400' : 'no-store');
+      res.setHeader('Cache-Control', pathname.startsWith('/vendor/') || pathname.startsWith('/assets/') ? 'public, max-age=86400' : 'no-store');
       if (pathname === '/') {
         res.setHeader('Referrer-Policy', 'no-referrer');
         res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self'");
