@@ -46,39 +46,67 @@
       <section class="perm-tray" id="permTray" aria-label="待审批操作"></section>
 
       <footer class="composer-shell">
-        <div class="composer-card">
-          <textarea id="promptInput" rows="1" aria-label="消息" placeholder="输入任何问题..."></textarea>
-          <div class="composer-bar">
-            <div class="composer-left">
-              <button class="icon-btn" id="inlineNewBtn" title="新建对话" disabled>＋</button>
-              <button class="model-trigger" id="modelTrigger" aria-controls="sheetPanel" disabled>
-                <span class="sparkle">✦</span> <span id="modelLabel">未连接模型</span>
-                <span class="model-sub" id="thoughtLabel"></span>
-                <span class="trigger-caret">▾</span>
-              </button>
-            </div>
-            <div class="composer-right">
-              <button class="approval-trigger" id="approvalTrigger" title="工具与命令授权策略" aria-controls="approvalPopover">
-                <span class="approval-icon" id="approvalIcon"></span> <span id="approvalLabel">审批</span>
-                <span class="trigger-caret">▾</span>
-              </button>
-              <div class="approval-popover" id="approvalPopover">
-                <button class="approval-option active" data-policy="ask">
-                  <span>
-                    <span class="approval-opt-title">逐次审批（默认）</span>
-                    <span class="approval-opt-desc">执行命令或敏感操作前弹窗确认</span>
-                  </span>
-                  <span class="approval-check">✓</span>
+        <div class="composer-frame">
+          <div class="composer-card">
+            <textarea id="promptInput" rows="1" aria-label="消息" placeholder="输入任何问题..."></textarea>
+            <div class="composer-bar">
+              <div class="composer-left">
+                <button class="composer-plus" id="inlineNewBtn" title="新建对话" aria-label="新建对话" disabled>
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                  </svg>
                 </button>
-                <button class="approval-option turbo-opt" data-policy="turbo">
-                  <span>
-                    <span class="approval-opt-title">Turbo（全自动）</span>
-                    <span class="approval-opt-desc">自动放行权限审批，无需手动确认</span>
-                  </span>
-                  <span class="approval-check">✓</span>
+                <button class="model-trigger" id="modelTrigger" aria-controls="sheetPanel" disabled>
+                  <svg class="gemini-sparkle" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="geminiSparkGrad" x1="16%" y1="84%" x2="84%" y2="16%">
+                        <stop offset="0%" stop-color="#34a853"></stop>
+                        <stop offset="34%" stop-color="#fbbc05"></stop>
+                        <stop offset="66%" stop-color="#ea4335"></stop>
+                        <stop offset="100%" stop-color="#4285f4"></stop>
+                      </linearGradient>
+                    </defs>
+                    <path fill="url(#geminiSparkGrad)" d="M12 1.5c.65 5.45 5.05 9.85 10.5 10.5-5.45.65-9.85 5.05-10.5 10.5-.65-5.45-5.05-9.85-10.5-10.5C6.95 11.35 11.35 6.95 12 1.5z"></path>
+                  </svg>
+                  <span class="model-name" id="modelLabel">未连接模型</span>
+                  <span class="model-sub" id="thoughtLabel"></span>
+                  <svg class="trigger-caret" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                  </svg>
                 </button>
               </div>
-              <button class="send-circle" id="sendBtn" disabled title="发送">→</button>
+              <div class="composer-right">
+                <button class="approval-trigger" id="approvalTrigger" title="工具与命令授权策略" aria-controls="approvalPopover">
+                  <span class="approval-icon" id="approvalIcon"></span>
+                  <span id="approvalLabel">审批</span>
+                  <svg class="trigger-caret" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9"></polyline>
+                  </svg>
+                </button>
+                <div class="approval-popover" id="approvalPopover">
+                  <button class="approval-option active" data-policy="ask">
+                    <span>
+                      <span class="approval-opt-title">逐次审批（默认）</span>
+                      <span class="approval-opt-desc">执行命令或敏感操作前弹窗确认</span>
+                    </span>
+                    <span class="approval-check">✓</span>
+                  </button>
+                  <button class="approval-option turbo-opt" data-policy="turbo">
+                    <span>
+                      <span class="approval-opt-title">Turbo（全自动）</span>
+                      <span class="approval-opt-desc">自动放行权限审批，无需手动确认</span>
+                    </span>
+                    <span class="approval-check">✓</span>
+                  </button>
+                </div>
+                <button class="send-circle" id="sendBtn" disabled title="发送" aria-label="发送">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                    <polyline points="12 5 19 12 12 19"></polyline>
+                  </svg>
+                </button>
+              </div>
             </div>
           </div>
         </div>

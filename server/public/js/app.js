@@ -38,8 +38,10 @@ const els = {
   authErr: document.getElementById('authErr'),
 };
 
-const SHIELD_ASK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
-const SHIELD_TURBO_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+const SHIELD_ASK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
+const SHIELD_TURBO_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
+const SEND_ARROW_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
+const STOP_SQUARE_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>';
 
 let snapshot = null;
 let ws = null;
@@ -238,13 +240,21 @@ function updateSendButton() {
   const isOnline = gatewayOnline && agy && (agy.status === 'connected' || agy.status === 'busy');
   const busy = agy?.status === 'busy';
   if (busy) {
-    els.sendBtn.textContent = '■';
+    if (els.sendBtn.dataset.icon !== 'stop') {
+      els.sendBtn.innerHTML = STOP_SQUARE_SVG;
+      els.sendBtn.dataset.icon = 'stop';
+    }
     els.sendBtn.title = '停止';
+    els.sendBtn.setAttribute('aria-label', '停止');
     els.sendBtn.className = 'send-circle stop';
     els.sendBtn.disabled = !gatewayOnline;
   } else {
-    els.sendBtn.textContent = '→';
+    if (els.sendBtn.dataset.icon !== 'send') {
+      els.sendBtn.innerHTML = SEND_ARROW_SVG;
+      els.sendBtn.dataset.icon = 'send';
+    }
     els.sendBtn.title = '发送';
+    els.sendBtn.setAttribute('aria-label', '发送');
     els.sendBtn.className = 'send-circle';
     els.sendBtn.disabled = submitting || !isOnline || !els.promptInput.value.trim();
   }
