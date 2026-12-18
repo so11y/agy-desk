@@ -1,15 +1,52 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import * as acp from '@agentclientprotocol/sdk';
 
+export function normalizeWinPath(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let s = raw.trim();
+  try {
+    if (/%[0-9A-Fa-f]{2}/.test(s)) s = decodeURIComponent(s);
+  } catch {
+    // keep raw if malformed percent sequence
+  }
+  if (/^\/[A-Za-z]:/.test(s)) {
+    s = s.slice(1);
+  }
+  s = path.resolve(s);
+  if (s.length > 3 && (s.endsWith('\\') || s.endsWith('/'))) {
+    s = s.slice(0, -1);
+  }
+  return s;
+}
+
+function pathKey(p) {
+  const n = normalizeWinPath(p);
+  return process.platform === 'win32' ? n.toLowerCase() : n;
+}
+
+function folderLabel(p) {
+  const n = normalizeWinPath(p);
+  const base = path.basename(n);
+  return base || n;
+}
+
 export class AgyAcpHub extends EventEmitter {
-  constructor({ defaultCwd }) {
+  constructor({ defaultCwd, appDataDirName = 'agy-desk' }) {
     super();
-    this.defaultCwd = defaultCwd;
-    this.cwd = defaultCwd;
+    this.defaultCwd = normalizeWinPath(defaultCwd);
+    this.appDataDirName = appDataDirName;
+    this.geminiRoot = path.join(os.homedir(), '.gemini');
+    this.isolatedDataPath = path.join(this.geminiRoot, appDataDirName);
+    this.projectsFile = path.join(this.isolatedDataPath, 'agy-desk-projects.json');
+
+    this.pinnedProjects = this.loadPinnedProjects();
+    this.cwd = this.pinnedProjects[0] || this.defaultCwd;
     this.status = 'disconnected'; // disconnected | connecting | connected | busy | error
     this.error = null;
     this.agentInfo = null;
@@ -27,17 +64,127 @@ export class AgyAcpHub extends EventEmitter {
     this.stderrLines = [];
   }
 
+  ensureIsolatedDataDir() {
+    fs.mkdirSync(this.isolatedDataPath, { recursive: true });
+    // Copy ONLY the OAuth login token from antigravity-cli on first run so the user
+    // gets a 100% clean isolated conversation history without needing to re-login.
+    const targetToken = path.join(this.isolatedDataPath, 'antigravity-oauth-token');
+    const sourceToken = path.join(this.geminiRoot, 'antigravity-cli', 'antigravity-oauth-token');
+    if (!fs.existsSync(targetToken) && fs.existsSync(sourceToken)) {
+      fs.copyFileSync(sourceToken, targetToken);
+    }
+  }
+
+  loadPinnedProjects() {
+    try {
+      if (fs.existsSync(this.projectsFile)) {
+        const parsed = JSON.parse(fs.readFileSync(this.projectsFile, 'utf8'));
+        if (Array.isArray(parsed)) {
+          const valid = [];
+          const seen = new Set();
+          for (const item of parsed) {
+            const norm = normalizeWinPath(item);
+            const key = pathKey(norm);
+            if (norm && !seen.has(key) && fs.existsSync(norm)) {
+              seen.add(key);
+              valid.push(norm);
+            }
+          }
+          if (valid.length) return valid;
+        }
+      }
+    } catch {
+      // fallback to defaultCwd
+    }
+    return [this.defaultCwd];
+  }
+
+  savePinnedProjects() {
+    try {
+      fs.mkdirSync(this.isolatedDataPath, { recursive: true });
+      fs.writeFileSync(this.projectsFile, JSON.stringify(this.pinnedProjects, null, 2), 'utf8');
+    } catch {
+      // ignore persistence failure
+    }
+  }
+
+  addProject(cwd) {
+    const resolved = this.resolveWorkingDir(cwd);
+    const key = pathKey(resolved);
+    if (!this.pinnedProjects.some((p) => pathKey(p) === key)) {
+      this.pinnedProjects.unshift(resolved);
+      this.savePinnedProjects();
+    }
+    this.emitChange('projects_changed');
+    return resolved;
+  }
+
+  removeProject(cwd) {
+    const key = pathKey(cwd);
+    this.pinnedProjects = this.pinnedProjects.filter((p) => pathKey(p) !== key);
+    if (this.pinnedProjects.length === 0) {
+      this.pinnedProjects.push(this.defaultCwd);
+    }
+    this.savePinnedProjects();
+    this.emitChange('projects_changed');
+    return this.snapshot();
+  }
+
+  buildProjectsTree() {
+    const map = new Map();
+    const ensureGroup = (cwdPath, pinned = false) => {
+      const norm = normalizeWinPath(cwdPath);
+      const key = pathKey(norm);
+      if (!map.has(key)) {
+        map.set(key, {
+          cwd: norm,
+          name: folderLabel(norm),
+          pinned,
+          active: key === pathKey(this.cwd),
+          sessions: [],
+        });
+      } else if (pinned) {
+        map.get(key).pinned = true;
+      }
+      return map.get(key);
+    };
+
+    for (const p of this.pinnedProjects) {
+      ensureGroup(p, true);
+    }
+    ensureGroup(this.cwd, true);
+
+    for (const s of this.sessions) {
+      const group = ensureGroup(s.cwd || this.cwd, false);
+      group.sessions.push(s);
+    }
+
+    const groups = Array.from(map.values());
+    groups.sort((a, b) => {
+      if (a.active !== b.active) return a.active ? -1 : 1;
+      const aLatest = a.sessions[0]?.updatedAt || '';
+      const bLatest = b.sessions[0]?.updatedAt || '';
+      if (aLatest !== bLatest) return bLatest.localeCompare(aLatest);
+      return a.name.localeCompare(b.name);
+    });
+    return groups;
+  }
+
   snapshot() {
+    const activeKey = pathKey(this.cwd);
+    const activeSessions = this.sessions.filter((s) => pathKey(s.cwd) === activeKey);
     return {
       status: this.status,
       error: this.error,
       agentInfo: this.agentInfo,
       tier: this.tier,
+      appDataDir: this.isolatedDataPath,
       sessionId: this.sessionId,
       sessionTitle: this.sessionTitle,
       cwd: this.cwd,
       configOptions: this.configOptions,
-      sessions: this.sessions,
+      sessions: activeSessions,
+      projects: this.buildProjectsTree(),
       messages: this.messages,
       pendingPermissions: Array.from(this.pendingPermissions.values()).map((p) => ({
         id: p.id,
@@ -56,7 +203,8 @@ export class AgyAcpHub extends EventEmitter {
   }
 
   resolveWorkingDir(requestedCwd) {
-    const candidate = (requestedCwd || this.cwd || this.defaultCwd || '').trim();
+    const raw = (requestedCwd || this.cwd || this.defaultCwd || '').trim();
+    const candidate = normalizeWinPath(raw);
     if (!candidate || !fs.existsSync(candidate) || !fs.statSync(candidate).isDirectory()) {
       if (requestedCwd) {
         throw new Error(`工作目录不存在：${requestedCwd}`);
@@ -83,14 +231,16 @@ export class AgyAcpHub extends EventEmitter {
       return this.snapshot();
     }
 
+    this.ensureIsolatedDataDir();
     this.cwd = this.resolveWorkingDir(cwd);
+    this.addProject(this.cwd);
     this.status = 'connecting';
     this.error = null;
     this.stderrLines = [];
     this.emitChange('state');
 
     try {
-      const child = spawn(agyPath, ['acp'], {
+      const child = spawn(agyPath, ['acp', '--app-data-dir', this.appDataDirName], {
         cwd: this.cwd,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
@@ -123,7 +273,7 @@ export class AgyAcpHub extends EventEmitter {
       );
 
       const app = acp
-        .client({ name: 'agy-desk', version: '0.2.0' })
+        .client({ name: 'agy-desk', version: '0.3.0' })
         .onNotification(acp.methods.client.session.update, async (ctx) => {
           this.handleSessionUpdate(ctx.params);
         })
@@ -170,12 +320,14 @@ export class AgyAcpHub extends EventEmitter {
         cwd: this.cwd,
       });
       if (Array.isArray(res?.sessions)) {
-        this.sessions = res.sessions.slice(0, 25).map((s) => ({
+        const normalized = res.sessions.map((s) => ({
           sessionId: s.sessionId,
           title: s.title || s.sessionId.slice(0, 8),
-          cwd: s.cwd || this.cwd,
-          updatedAt: s.updatedAt || null,
+          cwd: normalizeWinPath(s.cwd || this.cwd),
+          updatedAt: s.updatedAt || '',
         }));
+        normalized.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+        this.sessions = normalized.slice(0, 60);
       }
     } catch {
       // Optional capability
@@ -206,6 +358,7 @@ export class AgyAcpHub extends EventEmitter {
     if (this.status === 'busy') throw new Error('当前对话正在生成中，请先停止或等待完成');
 
     this.cwd = this.resolveWorkingDir(cwd);
+    this.addProject(this.cwd);
     const res = await this.connection.agent.request(acp.methods.agent.session.new, {
       cwd: this.cwd,
       mcpServers: [],

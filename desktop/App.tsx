@@ -399,7 +399,9 @@ function App() {
                   </Text>
                 </View>
                 <Text class="text-xs text-[#8C94A3]">
-                  {agyAgent()?.path ?? "未在 PATH 中检测到 agy.exe"}
+                  {agyAgent()?.path
+                    ? `${agyAgent()?.path}（独立会话库：agy-desk）`
+                    : "未在 PATH 中检测到 agy.exe"}
                 </Text>
                 <Button
                   disabled={

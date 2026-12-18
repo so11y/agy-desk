@@ -226,6 +226,21 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, snapshot: buildFullSnapshot() });
     }
 
+    if (req.method === 'POST' && pathname === '/api/projects/add') {
+      const body = await readJsonBody(req);
+      const added = hub.addProject(body.cwd);
+      if (body.switchNow && hub.status === 'connected') {
+        await hub.newSession(added);
+      }
+      return sendJson(res, 200, { ok: true, snapshot: buildFullSnapshot() });
+    }
+
+    if (req.method === 'POST' && pathname === '/api/projects/remove') {
+      const body = await readJsonBody(req);
+      hub.removeProject(body.cwd);
+      return sendJson(res, 200, { ok: true, snapshot: buildFullSnapshot() });
+    }
+
     if (req.method === 'POST' && pathname === '/api/chat/prompt') {
       const body = await readJsonBody(req);
       // Kick off asynchronously so HTTP responds immediately while WS streams updates

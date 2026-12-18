@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>Agy Desk</title>
   <style>
     :root {
@@ -26,23 +26,38 @@
       --sans: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
     }
 
-    * { box-sizing: border-box; }
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
     html, body {
       margin: 0;
       padding: 0;
+      width: 100%;
       height: 100%;
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      overscroll-behavior: none;
       background: var(--bg);
       color: var(--ink);
       font-family: var(--sans);
       font-size: 15px;
       line-height: 1.6;
       -webkit-font-smoothing: antialiased;
+      touch-action: manipulation;
     }
 
-    body {
+    #appShell {
+      position: fixed;
+      left: 0;
+      right: 0;
+      top: 0;
+      height: 100%;
       display: flex;
-      height: 100dvh;
       overflow: hidden;
+      background: var(--bg);
     }
 
     button {
@@ -55,7 +70,7 @@
       border-radius: 10px;
       padding: 6px 12px;
       cursor: pointer;
-      transition: background 0.12s ease, border-color 0.12s ease, opacity 0.12s ease;
+      transition: background 0.12s ease, border-color 0.12s ease;
     }
     button:hover:not(:disabled) {
       background: var(--surface);
@@ -89,21 +104,25 @@
       align-items: center;
       justify-content: center;
       color: var(--ink-2);
+      flex-shrink: 0;
     }
     button.icon-btn:hover:not(:disabled) {
       background: var(--surface);
       color: var(--ink);
     }
 
+    /* Sidebar */
     .sidebar {
-      width: 280px;
+      width: 290px;
       background: var(--sidebar);
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
       padding: 14px;
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior: contain;
       flex-shrink: 0;
     }
 
@@ -112,24 +131,26 @@
       color: var(--ink-3);
       margin: 0 0 8px 2px;
       font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
     }
 
     .agent-card {
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 14px;
-      padding: 11px 12px;
+      padding: 10px 12px;
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: 7px;
       margin-bottom: 8px;
     }
     .agent-card.active {
       border-color: #93c5fd;
-      box-shadow: 0 1px 4px rgba(37, 99, 235, 0.08);
     }
     .agent-card.disabled {
-      opacity: 0.62;
+      opacity: 0.6;
     }
     .agent-row {
       display: flex;
@@ -160,6 +181,7 @@
       color: #059669;
     }
 
+    /* 16px prevents iOS Safari auto-zoom on focus */
     .field-input {
       width: 100%;
       background: var(--bg);
@@ -168,29 +190,77 @@
       border-radius: 10px;
       padding: 7px 10px;
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 16px;
       outline: none;
     }
     .field-input:focus {
       border-color: var(--accent);
     }
 
-    .session-list {
+    /* Project Tree */
+    .project-tree {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .project-group {
       display: flex;
       flex-direction: column;
       gap: 3px;
     }
+    .project-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 8px;
+    }
+    .project-header.active {
+      background: #eef2f8;
+    }
+    .project-name {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+      flex: 1;
+    }
+    .project-add-btn {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--ink-2);
+      font-size: 15px;
+      line-height: 1;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .project-add-btn:hover:not(:disabled) {
+      background: var(--bg);
+      border-color: var(--border);
+      color: var(--ink);
+    }
+
     .session-item {
       text-align: left;
       background: transparent;
       border-color: transparent;
-      padding: 7px 10px;
+      padding: 6px 10px 6px 18px;
       font-size: 13px;
       color: var(--ink-2);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      border-radius: 10px;
+      border-radius: 9px;
+      width: 100%;
     }
     .session-item.active {
       background: #e9edf5;
@@ -198,6 +268,7 @@
       font-weight: 600;
     }
 
+    /* Main Column */
     .main {
       flex: 1;
       display: flex;
@@ -209,21 +280,25 @@
     }
 
     .topbar {
-      height: 54px;
+      height: 52px;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      padding: 0 14px;
+      gap: 8px;
+      padding: 0 12px;
+      padding-top: env(safe-area-inset-top);
       border-bottom: 1px solid var(--border);
-      background: rgba(255, 255, 255, 0.94);
+      background: var(--bg);
       flex-shrink: 0;
+    }
+    body.kb-open .topbar {
+      height: 44px;
     }
 
     .topbar-left {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       min-width: 0;
     }
 
@@ -268,19 +343,23 @@
       background: var(--danger-bg);
       border-bottom: 1px solid #fecaca;
       color: var(--danger);
-      padding: 8px 16px;
+      padding: 7px 14px;
       font-size: 13px;
       display: none;
+      flex-shrink: 0;
     }
     .error-banner.show { display: block; }
 
     .messages {
       flex: 1;
+      min-height: 0;
       overflow-y: auto;
-      padding: 20px 18px 14px;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-y: contain;
+      padding: 18px 16px 12px;
       display: flex;
       flex-direction: column;
-      gap: 18px;
+      gap: 16px;
       max-width: 780px;
       width: 100%;
       margin: 0 auto;
@@ -291,7 +370,7 @@
       text-align: center;
       max-width: 340px;
       color: var(--ink-2);
-      padding: 20px;
+      padding: 18px;
     }
     .empty-state h2 {
       margin: 0 0 8px 0;
@@ -307,7 +386,7 @@
     .msg {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
     .msg.user {
       align-items: flex-end;
@@ -316,8 +395,8 @@
       background: var(--bg);
       border: 1px solid var(--border);
       border-radius: 20px;
-      padding: 10px 16px;
-      max-width: 85%;
+      padding: 9px 15px;
+      max-width: 86%;
       box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
       white-space: pre-wrap;
       word-break: break-word;
@@ -359,12 +438,12 @@
       background: #f6f8fa;
       border: 1px solid var(--border);
       border-radius: 12px;
-      padding: 12px 14px;
+      padding: 11px 13px;
       overflow-x: auto;
       font-family: var(--mono);
       font-size: 12.5px;
       line-height: 1.5;
-      margin: 10px 0;
+      margin: 8px 0;
       color: #1f2329;
     }
     .msg-body code {
@@ -384,7 +463,7 @@
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 7px 12px;
-      margin-bottom: 10px;
+      margin-bottom: 9px;
       font-size: 12.5px;
       color: var(--ink-2);
     }
@@ -408,7 +487,7 @@
       display: flex;
       flex-direction: column;
       gap: 5px;
-      margin-bottom: 10px;
+      margin-bottom: 9px;
     }
     .tool-pill {
       display: flex;
@@ -425,17 +504,18 @@
     }
 
     .perm-tray {
-      padding: 0 16px;
+      padding: 0 14px;
       max-width: 780px;
       width: 100%;
       margin: 0 auto;
+      flex-shrink: 0;
     }
     .perm-card {
       background: var(--warn-bg);
       border: 1px solid var(--warn-border);
       border-radius: 14px;
-      padding: 12px 14px;
-      margin-bottom: 10px;
+      padding: 11px 13px;
+      margin-bottom: 8px;
     }
     .perm-title {
       font-weight: 600;
@@ -447,13 +527,13 @@
       font-family: var(--mono);
       font-size: 11.5px;
       color: var(--ink-2);
-      background: rgba(255, 255, 255, 0.8);
+      background: rgba(255, 255, 255, 0.85);
       border: 1px solid #f3e8c8;
       padding: 6px 8px;
       border-radius: 8px;
-      max-height: 110px;
+      max-height: 96px;
       overflow: auto;
-      margin-bottom: 10px;
+      margin-bottom: 8px;
       white-space: pre-wrap;
     }
     .perm-actions {
@@ -462,12 +542,14 @@
       gap: 8px;
     }
 
-    /* Floating Antigravity-style Composer */
+    /* Floating Composer Card */
     .composer-shell {
-      padding: 8px 14px calc(12px + env(safe-area-inset-bottom));
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0) 0%, #ffffff 22%);
+      padding: 6px 12px calc(10px + env(safe-area-inset-bottom));
+      background: var(--bg);
       flex-shrink: 0;
-      position: relative;
+    }
+    body.kb-open .composer-shell {
+      padding: 4px 10px 6px;
     }
 
     .composer-card {
@@ -476,17 +558,22 @@
       background: var(--bg);
       border: 1px solid var(--border-strong);
       border-radius: 22px;
-      padding: 12px 14px 10px;
-      box-shadow: 0 4px 22px rgba(15, 23, 42, 0.06);
+      padding: 10px 12px 8px;
+      box-shadow: 0 3px 16px rgba(15, 23, 42, 0.05);
       display: flex;
       flex-direction: column;
-      gap: 10px;
+      gap: 8px;
+    }
+    body.kb-open .composer-card {
+      border-radius: 18px;
+      padding: 8px 11px 6px;
+      gap: 6px;
     }
     .composer-card:focus-within {
       border-color: #b7c2d6;
-      box-shadow: 0 6px 26px rgba(37, 99, 235, 0.08);
     }
 
+    /* 16px prevents iOS Safari auto-zoom when focusing textarea */
     .composer-card textarea {
       width: 100%;
       resize: none;
@@ -494,10 +581,10 @@
       background: transparent;
       color: var(--ink);
       font-family: inherit;
-      font-size: 15px;
-      line-height: 1.5;
-      min-height: 28px;
-      max-height: 140px;
+      font-size: 16px;
+      line-height: 1.45;
+      min-height: 26px;
+      max-height: 120px;
       padding: 0 2px;
       outline: none;
     }
@@ -515,34 +602,32 @@
     .composer-left {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 4px;
       min-width: 0;
-      flex-wrap: wrap;
+      flex: 1;
+      overflow: hidden;
     }
 
     .model-trigger {
       display: inline-flex;
       align-items: center;
-      gap: 6px;
+      gap: 5px;
       border: none;
       background: transparent;
-      padding: 5px 10px;
+      padding: 4px 9px;
       border-radius: 99px;
       font-size: 13px;
       color: var(--ink);
       max-width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
     .model-trigger:hover:not(:disabled) {
       background: var(--surface);
     }
-    .sparkle {
-      color: #4285f4;
-      font-size: 14px;
-    }
-    .model-sub {
-      color: var(--ink-3);
-      font-weight: 400;
-    }
+    .sparkle { color: #4285f4; font-size: 14px; flex-shrink: 0; }
+    .model-sub { color: var(--ink-3); font-weight: 400; }
 
     .send-circle {
       width: 34px;
@@ -568,41 +653,64 @@
       color: #ffffff;
     }
 
-    /* Model & Config Popover Sheet */
-    .config-popover {
-      position: absolute;
-      left: 50%;
-      bottom: calc(100% + 4px);
-      transform: translateX(-50%);
-      width: min(760px, calc(100vw - 28px));
-      background: var(--bg);
-      border: 1px solid var(--border-strong);
-      border-radius: 18px;
-      box-shadow: 0 12px 34px rgba(15, 23, 42, 0.14);
-      padding: 14px;
+    /* Bottom Sheet Modal for Model / Thinking / Mode */
+    .sheet-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.38);
       display: none;
-      flex-direction: column;
-      gap: 12px;
-      z-index: 35;
-      max-height: 60vh;
-      overflow-y: auto;
+      align-items: flex-end;
+      justify-content: center;
+      z-index: 55;
     }
-    .config-popover.show { display: flex; }
+    .sheet-backdrop.show { display: flex; }
+
+    .sheet-panel {
+      width: 100%;
+      max-width: 560px;
+      max-height: 72%;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      background: var(--bg);
+      border-radius: 20px 20px 0 0;
+      padding: 14px 16px calc(18px + env(safe-area-inset-bottom));
+      box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.16);
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .sheet-handle {
+      width: 36px;
+      height: 4px;
+      border-radius: 99px;
+      background: #d5d9e2;
+      margin: 0 auto 2px;
+    }
+    .sheet-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .sheet-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
 
     .cfg-group-title {
       font-size: 12px;
       font-weight: 600;
       color: var(--ink-3);
-      margin-bottom: 6px;
+      margin-bottom: 7px;
     }
     .cfg-chips {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 7px;
     }
     .cfg-chip {
-      font-size: 12.5px;
-      padding: 5px 11px;
+      font-size: 13px;
+      padding: 6px 12px;
       border-radius: 99px;
       border: 1px solid var(--border);
       background: var(--bg);
@@ -623,7 +731,7 @@
       align-items: center;
       justify-content: center;
       padding: 20px;
-      z-index: 60;
+      z-index: 70;
     }
     .auth-overlay.show { display: flex; }
     .auth-box {
@@ -646,7 +754,7 @@
       position: fixed;
       inset: 0;
       background: rgba(15, 23, 42, 0.35);
-      z-index: 30;
+      z-index: 40;
     }
     .menu-btn { display: none; }
 
@@ -660,8 +768,8 @@
         z-index: 45;
         transform: translateX(-105%);
         transition: transform 0.18s ease;
-        width: 82vw;
-        max-width: 310px;
+        width: 84vw;
+        max-width: 315px;
       }
       .sidebar.open { transform: translateX(0); }
       .drawer-backdrop.show { display: block; }
@@ -669,67 +777,82 @@
   </style>
 </head>
 <body>
-  <div class="drawer-backdrop" id="backdrop"></div>
+  <div id="appShell">
+    <div class="drawer-backdrop" id="backdrop"></div>
 
-  <aside class="sidebar" id="sidebar">
-    <div>
-      <div class="section-title">本机智能体</div>
-      <div id="agentList"></div>
-    </div>
-
-    <div>
-      <div class="section-title">工作目录</div>
-      <div style="display:flex;gap:6px">
-        <input class="field-input" id="cwdInput" placeholder="输入工作目录路径" />
-        <button id="applyCwdBtn">切换</button>
+    <aside class="sidebar" id="sidebar">
+      <div>
+        <div class="section-title">
+          <span>本机智能体</span>
+          <span style="font-weight:400;font-size:11px">独立库 agy-desk</span>
+        </div>
+        <div id="agentList"></div>
       </div>
-    </div>
 
-    <div style="flex:1;min-height:0">
-      <div class="section-title">历史会话</div>
-      <div class="session-list" id="sessionList"></div>
-    </div>
-  </aside>
-
-  <main class="main">
-    <header class="topbar">
-      <div class="topbar-left">
-        <button class="icon-btn menu-btn" id="menuBtn" title="菜单">☰</button>
-        <div class="chat-title" id="chatTitle">Agy Desk</div>
-      </div>
-      <div class="topbar-right">
-        <button class="status-pill" id="quickConnectBtn">
-          <span class="dot" id="statusDot"></span>
-          <span id="statusText">连接 agy</span>
-        </button>
-        <button class="icon-btn" id="newSessionBtn" title="新对话" disabled>＋</button>
-      </div>
-    </header>
-
-    <div class="error-banner" id="errorBanner"></div>
-    <section class="messages" id="messages"></section>
-    <section class="perm-tray" id="permTray"></section>
-
-    <div class="composer-shell">
-      <div class="config-popover" id="configPopover"></div>
-
-      <div class="composer-card">
-        <textarea id="promptInput" rows="1" placeholder="输入任何问题，回车发送..."></textarea>
-        <div class="composer-bar">
-          <div class="composer-left">
-            <button class="icon-btn" id="inlineNewBtn" title="新建会话" disabled>＋</button>
-            <button class="model-trigger" id="modelTrigger" disabled>
-              <span class="sparkle">✦</span>
-              <span id="modelLabel">未连接模型</span>
-              <span class="model-sub" id="thoughtLabel"></span>
-              <span style="color:var(--ink-3);font-size:11px">▾</span>
-            </button>
-          </div>
-          <button class="send-circle" id="sendBtn" disabled title="发送">→</button>
+      <div>
+        <div class="section-title">添加项目目录</div>
+        <div style="display:flex;gap:6px">
+          <input class="field-input" id="cwdInput" placeholder="输入项目路径" style="font-size:13px" />
+          <button id="applyCwdBtn" style="flex-shrink:0">添加</button>
         </div>
       </div>
+
+      <div style="flex:1;min-height:0">
+        <div class="section-title">项目与历史对话</div>
+        <div class="project-tree" id="projectTree"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button class="icon-btn menu-btn" id="menuBtn" title="菜单">☰</button>
+          <div class="chat-title" id="chatTitle">Agy Desk</div>
+        </div>
+        <div class="topbar-right">
+          <button class="status-pill" id="quickConnectBtn">
+            <span class="dot" id="statusDot"></span>
+            <span id="statusText">连接 agy</span>
+          </button>
+          <button class="icon-btn" id="newSessionBtn" title="新对话" disabled>＋</button>
+        </div>
+      </header>
+
+      <div class="error-banner" id="errorBanner"></div>
+      <section class="messages" id="messages"></section>
+      <section class="perm-tray" id="permTray"></section>
+
+      <div class="composer-shell">
+        <div class="composer-card">
+          <textarea id="promptInput" rows="1" placeholder="输入任何问题..."></textarea>
+          <div class="composer-bar">
+            <div class="composer-left">
+              <button class="icon-btn" id="inlineNewBtn" title="新建对话" disabled>＋</button>
+              <button class="model-trigger" id="modelTrigger" disabled>
+                <span class="sparkle">✦</span>
+                <span id="modelLabel">未连接模型</span>
+                <span class="model-sub" id="thoughtLabel"></span>
+                <span style="color:var(--ink-3);font-size:11px">▾</span>
+              </button>
+            </div>
+            <button class="send-circle" id="sendBtn" disabled title="发送">→</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Bottom Sheet for Model / Thinking / Mode -->
+  <div class="sheet-backdrop" id="sheetBackdrop">
+    <div class="sheet-panel" id="sheetPanel">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3>模型与模式</h3>
+        <button class="mini-action" id="closeSheetBtn">完成</button>
+      </div>
+      <div id="configSheetBody" style="display:flex;flex-direction:column;gap:14px"></div>
     </div>
-  </main>
+  </div>
 
   <div class="auth-overlay" id="authOverlay">
     <div class="auth-box">
@@ -743,6 +866,7 @@
 
   <script>
     const els = {
+      appShell: document.getElementById('appShell'),
       statusDot: document.getElementById('statusDot'),
       statusText: document.getElementById('statusText'),
       chatTitle: document.getElementById('chatTitle'),
@@ -752,7 +876,7 @@
       agentList: document.getElementById('agentList'),
       cwdInput: document.getElementById('cwdInput'),
       applyCwdBtn: document.getElementById('applyCwdBtn'),
-      sessionList: document.getElementById('sessionList'),
+      projectTree: document.getElementById('projectTree'),
       errorBanner: document.getElementById('errorBanner'),
       messages: document.getElementById('messages'),
       permTray: document.getElementById('permTray'),
@@ -761,7 +885,10 @@
       modelTrigger: document.getElementById('modelTrigger'),
       modelLabel: document.getElementById('modelLabel'),
       thoughtLabel: document.getElementById('thoughtLabel'),
-      configPopover: document.getElementById('configPopover'),
+      sheetBackdrop: document.getElementById('sheetBackdrop'),
+      sheetPanel: document.getElementById('sheetPanel'),
+      closeSheetBtn: document.getElementById('closeSheetBtn'),
+      configSheetBody: document.getElementById('configSheetBody'),
       sidebar: document.getElementById('sidebar'),
       backdrop: document.getElementById('backdrop'),
       menuBtn: document.getElementById('menuBtn'),
@@ -775,25 +902,73 @@
     let ws = null;
     let reconnectTimer = null;
 
+    // Incremental message DOM cache (id -> { wrap, body, fold, foldSummary, foldPre, toolsWrap, errEl, lastSig })
+    const msgDomMap = new Map();
+    let lastSidebarKey = '';
+    let lastPermKey = '';
+    let lastConfigKey = '';
+
+    // 1. Mobile VisualViewport keyboard lock (prevents iOS topbar push-off & jitter)
+    let baselineHeight = window.innerHeight;
+    function syncViewport() {
+      const vv = window.visualViewport;
+      const h = vv ? Math.round(vv.height) : window.innerHeight;
+      const top = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
+      if (h > baselineHeight) baselineHeight = h;
+
+      els.appShell.style.height = h + 'px';
+      els.appShell.style.top = top + 'px';
+
+      const kbOpen = baselineHeight - h > 120;
+      const wasOpen = document.body.classList.contains('kb-open');
+      document.body.classList.toggle('kb-open', kbOpen);
+
+      if (kbOpen && !wasOpen) {
+        requestAnimationFrame(() => {
+          els.messages.scrollTop = els.messages.scrollHeight;
+        });
+      }
+      if (!kbOpen && top === 0 && window.scrollY !== 0) {
+        window.scrollTo(0, 0);
+      }
+    }
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', syncViewport);
+      window.visualViewport.addEventListener('scroll', syncViewport);
+    }
+    window.addEventListener('resize', syncViewport);
+    els.promptInput.addEventListener('blur', () => {
+      setTimeout(() => {
+        window.scrollTo(0, 0);
+        syncViewport();
+      }, 60);
+    });
+    syncViewport();
+
     function closeDrawer() {
       els.sidebar.classList.remove('open');
       els.backdrop.classList.remove('show');
     }
     els.menuBtn.onclick = () => {
+      els.promptInput.blur();
       els.sidebar.classList.toggle('open');
       els.backdrop.classList.toggle('show');
     };
     els.backdrop.onclick = closeDrawer;
 
-    els.modelTrigger.onclick = (e) => {
-      e.stopPropagation();
-      els.configPopover.classList.toggle('show');
+    function openSheet() {
+      els.promptInput.blur();
+      els.sheetBackdrop.classList.add('show');
+    }
+    function closeSheet() {
+      els.sheetBackdrop.classList.remove('show');
+    }
+    els.modelTrigger.onclick = () => openSheet();
+    els.closeSheetBtn.onclick = closeSheet;
+    els.sheetBackdrop.onclick = (e) => {
+      if (e.target === els.sheetBackdrop) closeSheet();
     };
-    document.addEventListener('click', (e) => {
-      if (!els.configPopover.contains(e.target) && !els.modelTrigger.contains(e.target)) {
-        els.configPopover.classList.remove('show');
-      }
-    });
 
     async function api(path, body) {
       const res = await fetch(path, {
@@ -867,10 +1042,32 @@
       return opt?.name || cfg.currentValue || '';
     }
 
-    function renderConfigPopover(configOptions) {
-      els.configPopover.innerHTML = '';
+    // 2. Lightweight send-button-only updater (ZERO DOM rebuild while typing!)
+    function updateSendButton() {
+      const agy = snapshot?.agy;
+      const isOnline = agy && (agy.status === 'connected' || agy.status === 'busy');
+      const busy = agy?.status === 'busy';
+      if (busy) {
+        els.sendBtn.textContent = '■';
+        els.sendBtn.title = '停止';
+        els.sendBtn.className = 'send-circle stop';
+        els.sendBtn.disabled = false;
+      } else {
+        els.sendBtn.textContent = '→';
+        els.sendBtn.title = '发送';
+        els.sendBtn.className = 'send-circle';
+        els.sendBtn.disabled = !isOnline || !els.promptInput.value.trim();
+      }
+    }
+
+    function renderConfigSheet(configOptions) {
+      const key = JSON.stringify(configOptions || []);
+      if (key === lastConfigKey) return;
+      lastConfigKey = key;
+
+      els.configSheetBody.innerHTML = '';
       if (!configOptions || configOptions.length === 0) {
-        els.configPopover.innerHTML = '<div style="font-size:13px;color:var(--ink-3)">连接 Antigravity 后可切换模型与思考强度</div>';
+        els.configSheetBody.innerHTML = '<div style="font-size:13px;color:var(--ink-3)">连接 Antigravity 后可切换模型与思考强度</div>';
         return;
       }
       const titleMap = {
@@ -901,44 +1098,22 @@
           chips.appendChild(btn);
         }
         group.appendChild(chips);
-        els.configPopover.appendChild(group);
+        els.configSheetBody.appendChild(group);
       }
     }
 
-    function render() {
-      if (!snapshot) return;
-      const agy = snapshot.agy;
-      const isOnline = agy.status === 'connected' || agy.status === 'busy';
-      const busy = agy.status === 'busy';
+    function renderSidebar(agy, isOnline) {
+      const sidebarKey = JSON.stringify({
+        agents: snapshot.agents,
+        status: agy.status,
+        sessionId: agy.sessionId,
+        cwd: agy.cwd,
+        projects: agy.projects,
+      });
+      if (sidebarKey === lastSidebarKey) return;
+      lastSidebarKey = sidebarKey;
 
-      els.statusDot.className = 'dot ' + (agy.status || '');
-      els.statusText.textContent = isOnline ? (busy ? '生成中' : '已连接') : (agy.status === 'connecting' ? '连接中...' : '连接 agy');
-      els.quickConnectBtn.disabled = agy.status === 'connecting';
-
-      els.chatTitle.textContent = isOnline ? (agy.sessionTitle || '新对话') : 'Agy Desk';
-      els.newSessionBtn.disabled = !isOnline || busy;
-      els.inlineNewBtn.disabled = !isOnline || busy;
-
-      if (document.activeElement !== els.cwdInput && agy.cwd) {
-        els.cwdInput.value = agy.cwd;
-      }
-
-      showError(agy.error || '');
-
-      // Model trigger pill
-      els.modelTrigger.disabled = !isOnline || !(agy.configOptions && agy.configOptions.length);
-      if (isOnline && agy.configOptions && agy.configOptions.length) {
-        els.modelLabel.textContent = getConfigValueLabel(agy.configOptions, 'model') || 'Antigravity';
-        const thought = getConfigValueLabel(agy.configOptions, 'thought_level');
-        const mode = getConfigValueLabel(agy.configOptions, 'mode');
-        els.thoughtLabel.textContent = [thought, mode && mode !== 'Default' ? mode : ''].filter(Boolean).join(' · ');
-      } else {
-        els.modelLabel.textContent = '未连接模型';
-        els.thoughtLabel.textContent = '';
-      }
-      renderConfigPopover(agy.configOptions);
-
-      // Agents list
+      // Agents
       els.agentList.innerHTML = '';
       for (const a of snapshot.agents) {
         const card = document.createElement('div');
@@ -974,116 +1149,242 @@
         els.agentList.appendChild(card);
       }
 
-      // Sessions
-      els.sessionList.innerHTML = '';
-      if (!agy.sessions || agy.sessions.length === 0) {
-        els.sessionList.innerHTML = '<div style="font-size:12px;color:var(--ink-3);padding:4px 2px">连接后显示最近会话</div>';
-      } else {
-        for (const s of agy.sessions) {
-          const btn = document.createElement('button');
-          btn.className = `session-item ${s.sessionId === agy.sessionId ? 'active' : ''}`;
-          btn.textContent = s.title || s.sessionId;
-          btn.onclick = async () => {
-            try {
-              await api('/api/session/load', { sessionId: s.sessionId, cwd: s.cwd, title: s.title });
-              closeDrawer();
-            } catch (e) {
-              showError(e.message);
-            }
-          };
-          els.sessionList.appendChild(btn);
-        }
+      // Antigravity-style Projects -> Sessions tree
+      els.projectTree.innerHTML = '';
+      const projects = agy.projects || [];
+      if (projects.length === 0) {
+        els.projectTree.innerHTML = '<div style="font-size:12px;color:var(--ink-3);padding:4px 2px">暂无项目目录</div>';
+        return;
       }
 
-      // Messages
-      const atBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 90;
-      els.messages.innerHTML = '';
-      if (!agy.messages || agy.messages.length === 0) {
-        const empty = document.createElement('div');
-        empty.className = 'empty-state';
-        empty.innerHTML = isOnline
-          ? `<h2>你好，Antigravity 已就绪</h2><p>在下方输入问题，或点击模型名称随时切换 Gemini / Claude 与思考强度。</p>`
-          : `<h2>连接本机 Antigravity</h2><p>点击下方按钮建立 ACP 会话，手机与电脑桌面实时同步。</p>`;
-        if (!isOnline) {
-          const b = document.createElement('button');
-          b.className = 'primary';
-          b.textContent = agy.status === 'connecting' ? '正在连接...' : '连接 Antigravity (agy)';
-          b.disabled = agy.status === 'connecting';
-          b.onclick = doConnect;
-          empty.appendChild(b);
-        }
-        els.messages.appendChild(empty);
-      } else {
-        for (const m of agy.messages) {
-          const wrap = document.createElement('div');
-          wrap.className = `msg ${m.role}`;
-          const bubble = document.createElement('div');
-          bubble.className = 'msg-bubble';
+      for (const proj of projects) {
+        const group = document.createElement('div');
+        group.className = 'project-group';
 
-          if (m.role === 'user') {
-            bubble.textContent = m.text;
-          } else {
-            if (m.thoughts) {
-              const det = document.createElement('details');
-              det.className = 'fold';
-              det.innerHTML = `<summary>思考过程 (${m.thoughts.length} 字)</summary><pre>${escapeHtml(m.thoughts)}</pre>`;
-              bubble.appendChild(det);
-            }
-            if (m.tools && m.tools.length) {
-              const tl = document.createElement('div');
-              tl.className = 'tool-list';
-              for (const t of m.tools) {
-                const pill = document.createElement('div');
-                pill.className = 'tool-pill';
-                pill.innerHTML = `<span>${escapeHtml(t.title)}</span><span>${escapeHtml(t.status)}</span>`;
-                tl.appendChild(pill);
+        const header = document.createElement('div');
+        header.className = `project-header ${proj.active ? 'active' : ''}`;
+        header.title = proj.cwd;
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'project-name';
+        nameEl.textContent = `📁 ${proj.name}`;
+
+        const addChatBtn = document.createElement('button');
+        addChatBtn.className = 'project-add-btn';
+        addChatBtn.textContent = '＋';
+        addChatBtn.title = `在 ${proj.name} 新建对话`;
+        addChatBtn.disabled = !isOnline || agy.status === 'busy';
+        addChatBtn.onclick = async () => {
+          try {
+            await api('/api/session/new', { cwd: proj.cwd });
+            closeDrawer();
+          } catch (e) {
+            showError(e.message);
+          }
+        };
+
+        header.appendChild(nameEl);
+        header.appendChild(addChatBtn);
+        group.appendChild(header);
+
+        if (!proj.sessions || proj.sessions.length === 0) {
+          const hint = document.createElement('div');
+          hint.style.cssText = 'font-size:12px;color:var(--ink-3);padding:3px 18px';
+          hint.textContent = '暂无历史对话';
+          group.appendChild(hint);
+        } else {
+          for (const s of proj.sessions) {
+            const btn = document.createElement('button');
+            btn.className = `session-item ${s.sessionId === agy.sessionId ? 'active' : ''}`;
+            btn.textContent = s.title || s.sessionId;
+            btn.onclick = async () => {
+              try {
+                await api('/api/session/load', { sessionId: s.sessionId, cwd: s.cwd, title: s.title });
+                closeDrawer();
+              } catch (e) {
+                showError(e.message);
               }
-              bubble.appendChild(tl);
-            }
-            const body = document.createElement('div');
-            body.className = 'msg-body';
-            body.innerHTML = renderMarkdown(m.text);
-            bubble.appendChild(body);
-            if (m.error) {
-              const err = document.createElement('div');
-              err.style.cssText = 'margin-top:8px;font-size:12px;color:var(--danger)';
-              err.textContent = '错误: ' + m.error;
-              bubble.appendChild(err);
-            }
+            };
+            group.appendChild(btn);
           }
+        }
+        els.projectTree.appendChild(group);
+      }
+    }
 
-          wrap.appendChild(bubble);
+    function createMessageDom(m) {
+      const wrap = document.createElement('div');
+      wrap.className = `msg ${m.role}`;
+      const bubble = document.createElement('div');
+      bubble.className = 'msg-bubble';
 
-          const meta = document.createElement('div');
-          meta.className = 'msg-meta';
-          const copyBtn = document.createElement('button');
-          copyBtn.className = 'mini-action';
-          copyBtn.textContent = '复制';
-          copyBtn.onclick = () => {
-            navigator.clipboard?.writeText(m.text || '');
-            copyBtn.textContent = '已复制';
-            setTimeout(() => (copyBtn.textContent = '复制'), 1200);
-          };
-          const timeSpan = document.createElement('span');
-          timeSpan.textContent = formatTime(m.createdAt);
-          if (m.role === 'user') {
-            meta.appendChild(timeSpan);
-            meta.appendChild(copyBtn);
-          } else {
-            meta.appendChild(copyBtn);
-            meta.appendChild(timeSpan);
-          }
-          wrap.appendChild(meta);
-          els.messages.appendChild(wrap);
+      const refs = { wrap, bubble, role: m.role, lastSig: '' };
+
+      if (m.role === 'user') {
+        refs.textNode = bubble;
+      } else {
+        const fold = document.createElement('details');
+        fold.className = 'fold';
+        fold.style.display = 'none';
+        const foldSummary = document.createElement('summary');
+        const foldPre = document.createElement('pre');
+        fold.appendChild(foldSummary);
+        fold.appendChild(foldPre);
+
+        const toolsWrap = document.createElement('div');
+        toolsWrap.className = 'tool-list';
+        toolsWrap.style.display = 'none';
+
+        const body = document.createElement('div');
+        body.className = 'msg-body';
+
+        const errEl = document.createElement('div');
+        errEl.style.cssText = 'margin-top:8px;font-size:12px;color:var(--danger);display:none';
+
+        bubble.appendChild(fold);
+        bubble.appendChild(toolsWrap);
+        bubble.appendChild(body);
+        bubble.appendChild(errEl);
+
+        refs.fold = fold;
+        refs.foldSummary = foldSummary;
+        refs.foldPre = foldPre;
+        refs.toolsWrap = toolsWrap;
+        refs.body = body;
+        refs.errEl = errEl;
+      }
+
+      wrap.appendChild(bubble);
+
+      const meta = document.createElement('div');
+      meta.className = 'msg-meta';
+      const copyBtn = document.createElement('button');
+      copyBtn.className = 'mini-action';
+      copyBtn.textContent = '复制';
+      copyBtn.onclick = () => {
+        navigator.clipboard?.writeText(refs.latestText || '');
+        copyBtn.textContent = '已复制';
+        setTimeout(() => (copyBtn.textContent = '复制'), 1200);
+      };
+      const timeSpan = document.createElement('span');
+      timeSpan.textContent = formatTime(m.createdAt);
+      if (m.role === 'user') {
+        meta.appendChild(timeSpan);
+        meta.appendChild(copyBtn);
+      } else {
+        meta.appendChild(copyBtn);
+        meta.appendChild(timeSpan);
+      }
+      wrap.appendChild(meta);
+      return refs;
+    }
+
+    function updateMessageDom(refs, m) {
+      const sig = JSON.stringify([m.text, m.thoughts, m.tools, m.error, m.streaming]);
+      if (sig === refs.lastSig) return false;
+      refs.lastSig = sig;
+      refs.latestText = m.text || '';
+
+      if (m.role === 'user') {
+        refs.textNode.textContent = m.text || '';
+      } else {
+        if (m.thoughts) {
+          refs.fold.style.display = '';
+          refs.foldSummary.textContent = `思考过程 (${m.thoughts.length} 字)`;
+          refs.foldPre.textContent = m.thoughts;
+        } else {
+          refs.fold.style.display = 'none';
+        }
+
+        if (m.tools && m.tools.length) {
+          refs.toolsWrap.style.display = '';
+          refs.toolsWrap.innerHTML = m.tools
+            .map((t) => `<div class="tool-pill"><span>${escapeHtml(t.title)}</span><span>${escapeHtml(t.status)}</span></div>`)
+            .join('');
+        } else {
+          refs.toolsWrap.style.display = 'none';
+        }
+
+        refs.body.innerHTML = renderMarkdown(m.text);
+
+        if (m.error) {
+          refs.errEl.style.display = '';
+          refs.errEl.textContent = '错误: ' + m.error;
+        } else {
+          refs.errEl.style.display = 'none';
         }
       }
-      if (atBottom) {
+      return true;
+    }
+
+    // 3. Incremental message rendering (preserves scroll & expanded folds!)
+    function renderMessages(agy, isOnline) {
+      const list = agy.messages || [];
+      const atBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 95;
+
+      if (list.length === 0) {
+        msgDomMap.clear();
+        const wantKey = isOnline ? 'empty-online' : `empty-offline-${agy.status}`;
+        if (els.messages.dataset.emptyKey !== wantKey) {
+          els.messages.dataset.emptyKey = wantKey;
+          els.messages.innerHTML = '';
+          const empty = document.createElement('div');
+          empty.className = 'empty-state';
+          empty.innerHTML = isOnline
+            ? `<h2>你好，Antigravity 已就绪</h2><p>当前在独立会话库运行，点击下方模型可随时切换 Gemini / Claude 与思考强度。</p>`
+            : `<h2>连接本机 Antigravity</h2><p>点击下方按钮建立 ACP 会话。</p>`;
+          if (!isOnline) {
+            const b = document.createElement('button');
+            b.className = 'primary';
+            b.textContent = agy.status === 'connecting' ? '正在连接...' : '连接 Antigravity (agy)';
+            b.disabled = agy.status === 'connecting';
+            b.onclick = doConnect;
+            empty.appendChild(b);
+          }
+          els.messages.appendChild(empty);
+        }
+        return;
+      }
+
+      if (els.messages.dataset.emptyKey) {
+        delete els.messages.dataset.emptyKey;
+        els.messages.innerHTML = '';
+      }
+
+      const incomingIds = new Set(list.map((m) => m.id));
+      for (const [id, refs] of msgDomMap.entries()) {
+        if (!incomingIds.has(id)) {
+          refs.wrap.remove();
+          msgDomMap.delete(id);
+        }
+      }
+
+      let changed = false;
+      for (const m of list) {
+        let refs = msgDomMap.get(m.id);
+        if (!refs) {
+          refs = createMessageDom(m);
+          msgDomMap.set(m.id, refs);
+          els.messages.appendChild(refs.wrap);
+          changed = true;
+        }
+        if (updateMessageDom(refs, m)) {
+          changed = true;
+        }
+      }
+
+      if (changed && atBottom) {
         els.messages.scrollTop = els.messages.scrollHeight;
       }
+    }
 
-      // Permissions
+    function renderPermissions(perms) {
+      const key = JSON.stringify(perms || []);
+      if (key === lastPermKey) return;
+      lastPermKey = key;
+
       els.permTray.innerHTML = '';
-      for (const p of agy.pendingPermissions || []) {
+      for (const p of perms || []) {
         const card = document.createElement('div');
         card.className = 'perm-card';
         const rawHtml = p.rawInput ? `<div class="perm-raw">${escapeHtml(JSON.stringify(p.rawInput, null, 2))}</div>` : '';
@@ -1101,25 +1402,46 @@
         card.appendChild(actions);
         els.permTray.appendChild(card);
       }
+    }
 
-      // Send / Stop circle button
-      if (busy) {
-        els.sendBtn.textContent = '■';
-        els.sendBtn.title = '停止';
-        els.sendBtn.className = 'send-circle stop';
-        els.sendBtn.disabled = false;
+    function render() {
+      if (!snapshot) return;
+      const agy = snapshot.agy;
+      const isOnline = agy.status === 'connected' || agy.status === 'busy';
+      const busy = agy.status === 'busy';
+
+      els.statusDot.className = 'dot ' + (agy.status || '');
+      els.statusText.textContent = isOnline ? (busy ? '生成中' : '已连接') : (agy.status === 'connecting' ? '连接中...' : '连接 agy');
+      els.quickConnectBtn.disabled = agy.status === 'connecting';
+
+      els.chatTitle.textContent = isOnline ? (agy.sessionTitle || '新对话') : 'Agy Desk';
+      els.newSessionBtn.disabled = !isOnline || busy;
+      els.inlineNewBtn.disabled = !isOnline || busy;
+
+      showError(agy.error || '');
+
+      els.modelTrigger.disabled = !isOnline || !(agy.configOptions && agy.configOptions.length);
+      if (isOnline && agy.configOptions && agy.configOptions.length) {
+        els.modelLabel.textContent = getConfigValueLabel(agy.configOptions, 'model') || 'Antigravity';
+        const thought = getConfigValueLabel(agy.configOptions, 'thought_level');
+        const mode = getConfigValueLabel(agy.configOptions, 'mode');
+        els.thoughtLabel.textContent = [thought, mode && mode !== 'Default' ? mode : ''].filter(Boolean).join(' · ');
       } else {
-        els.sendBtn.textContent = '→';
-        els.sendBtn.title = '发送';
-        els.sendBtn.className = 'send-circle';
-        els.sendBtn.disabled = !isOnline || !els.promptInput.value.trim();
+        els.modelLabel.textContent = '未连接模型';
+        els.thoughtLabel.textContent = '';
       }
+
+      renderConfigSheet(agy.configOptions);
+      renderSidebar(agy, isOnline);
+      renderMessages(agy, isOnline);
+      renderPermissions(agy.pendingPermissions);
+      updateSendButton();
     }
 
     async function doConnect() {
       try {
         showError('');
-        await api('/api/agents/agy/connect', { cwd: els.cwdInput.value.trim() || undefined });
+        await api('/api/agents/agy/connect', {});
       } catch (e) {
         showError(e.message);
       }
@@ -1142,9 +1464,12 @@
       if (!text) return;
       els.promptInput.value = '';
       els.promptInput.style.height = 'auto';
-      render();
+      updateSendButton();
       try {
         await api('/api/chat/prompt', { text });
+        requestAnimationFrame(() => {
+          els.messages.scrollTop = els.messages.scrollHeight;
+        });
       } catch (e) {
         showError(e.message);
       }
@@ -1157,20 +1482,21 @@
     };
 
     const handleNewSession = () => {
-      api('/api/session/new', { cwd: els.cwdInput.value.trim() || undefined }).catch((e) => showError(e.message));
+      api('/api/session/new', {}).catch((e) => showError(e.message));
     };
     els.newSessionBtn.onclick = handleNewSession;
     els.inlineNewBtn.onclick = handleNewSession;
 
-    els.applyCwdBtn.onclick = () => {
+    els.applyCwdBtn.onclick = async () => {
       const cwd = els.cwdInput.value.trim();
       if (!cwd) return;
-      if (snapshot?.agy?.status === 'connected') {
-        api('/api/session/new', { cwd }).catch((e) => showError(e.message));
-      } else {
-        doConnect();
+      try {
+        await api('/api/projects/add', { cwd, switchNow: true });
+        els.cwdInput.value = '';
+        closeDrawer();
+      } catch (e) {
+        showError(e.message);
       }
-      closeDrawer();
     };
 
     els.sendBtn.onclick = doSend;
@@ -1180,10 +1506,11 @@
         if (!els.sendBtn.disabled) doSend();
       }
     });
+    // Zero full-DOM re-render while typing!
     els.promptInput.addEventListener('input', () => {
       els.promptInput.style.height = 'auto';
-      els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 140) + 'px';
-      render();
+      els.promptInput.style.height = Math.min(els.promptInput.scrollHeight, 120) + 'px';
+      updateSendButton();
     });
 
     els.pairBtn.onclick = async () => {
