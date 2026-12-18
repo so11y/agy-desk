@@ -1,6 +1,6 @@
 ﻿param([switch]$Stop)
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot
+$root = Split-Path -Parent $PSScriptRoot
 $serverScript = Join-Path $root 'server\src\server.mjs'
 $appExe = Join-Path $root 'dist\Agy Desk\Agy Desk.exe'
 $logsDir = Join-Path $root 'logs'

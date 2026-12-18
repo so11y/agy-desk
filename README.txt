@@ -6,7 +6,7 @@ Agy Desk (Windows x64 绿色版)
 2. 本机已安装并登录 Google Antigravity CLI (`agy`)
 
 使用方法：
-- 双击 `start.cmd`（或 `start.vbs`）无黑框启动桌面端与本地网关
+- 双击 `start.cmd` 无黑框启动桌面端与本地网关
 - 点击左侧「连接 Antigravity」即可开始对话，点击底部模型名可实时切换模型、思考强度与执行模式
 - 手机免翻墙远程使用：
   * 同 Wi-Fi 直接扫描左侧二维码
