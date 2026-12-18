@@ -1000,15 +1000,6 @@ body.kb-open .composer-card {
   background: #f3f4f6;
   color: var(--ink);
 }
-.approval-trigger.turbo {
-  color: #9a5b13;
-  background: transparent;
-  border-color: transparent;
-  font-weight: 500;
-}
-.approval-trigger.turbo:hover:not(:disabled) {
-  background: #fef7e6;
-}
 .approval-icon {
   display: inline-flex;
   align-items: center;
