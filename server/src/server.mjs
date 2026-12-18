@@ -253,7 +253,9 @@ const server = http.createServer(async (req, res) => {
       hub.removeProject(body.cwd);
     } else if (pathname === '/api/chat/prompt') {
       hub.sendPrompt(body.text).catch(() => {}); // Runtime failures appear in the assistant message.
-      return sendJson(res, 202, { ok: true });
+      return sendJson(res, 202, { ok: true, snapshot: admin ? buildDesktopSnapshot() : buildRemoteSnapshot() });
+    } else if (pathname === '/api/chat/queue/remove') {
+      hub.removeQueuedPrompt(body.id);
     } else if (pathname === '/api/chat/cancel') {
       await hub.cancelTurn();
     } else if (/^\/api\/permissions\/[^/]+$/.test(pathname)) {

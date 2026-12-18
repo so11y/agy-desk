@@ -17,7 +17,9 @@ const els = {
   errorBanner: document.getElementById('errorBanner'),
   messages: document.getElementById('messages'),
   permTray: document.getElementById('permTray'),
+  queueTray: document.getElementById('queueTray'),
   promptInput: document.getElementById('promptInput'),
+  stopBtn: document.getElementById('stopBtn'),
   sendBtn: document.getElementById('sendBtn'),
   modelTrigger: document.getElementById('modelTrigger'),
   modelLabel: document.getElementById('modelLabel'),
@@ -41,7 +43,6 @@ const els = {
 const SHIELD_ASK_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>';
 const SHIELD_TURBO_SVG = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>';
 const SEND_ARROW_SVG = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>';
-const STOP_SQUARE_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>';
 
 let snapshot = null;
 let ws = null;
@@ -54,6 +55,7 @@ const timeline = createTimeline(els.messages, { onConnect: doConnect, copyText: 
 let lastSidebarKey = '';
 let lastPermKey = '';
 let lastConfigKey = '';
+let lastQueueKey = '';
 
 // VisualViewport lock for mobile soft keyboard
 let baselineHeight = window.innerHeight;
@@ -239,24 +241,50 @@ function updateSendButton() {
   const agy = snapshot?.agy;
   const isOnline = gatewayOnline && agy && (agy.status === 'connected' || agy.status === 'busy');
   const busy = agy?.status === 'busy';
-  if (busy) {
-    if (els.sendBtn.dataset.icon !== 'stop') {
-      els.sendBtn.innerHTML = STOP_SQUARE_SVG;
-      els.sendBtn.dataset.icon = 'stop';
-    }
-    els.sendBtn.title = '停止';
-    els.sendBtn.setAttribute('aria-label', '停止');
-    els.sendBtn.className = 'send-circle stop';
-    els.sendBtn.disabled = !gatewayOnline;
-  } else {
-    if (els.sendBtn.dataset.icon !== 'send') {
-      els.sendBtn.innerHTML = SEND_ARROW_SVG;
-      els.sendBtn.dataset.icon = 'send';
-    }
-    els.sendBtn.title = '发送';
-    els.sendBtn.setAttribute('aria-label', '发送');
-    els.sendBtn.className = 'send-circle';
-    els.sendBtn.disabled = submitting || !isOnline || !els.promptInput.value.trim();
+  els.stopBtn.hidden = !busy;
+  els.stopBtn.disabled = !gatewayOnline || !busy;
+  if (els.sendBtn.dataset.icon !== 'send') {
+    els.sendBtn.innerHTML = SEND_ARROW_SVG;
+    els.sendBtn.dataset.icon = 'send';
+  }
+  const label = busy ? '加入排队' : '发送';
+  els.sendBtn.title = label;
+  els.sendBtn.setAttribute('aria-label', label);
+  els.sendBtn.className = 'send-circle';
+  els.sendBtn.disabled = submitting || !isOnline || !els.promptInput.value.trim();
+}
+
+function renderQueue(queued) {
+  const list = Array.isArray(queued) ? queued : [];
+  const key = JSON.stringify(list);
+  if (key === lastQueueKey) return;
+  lastQueueKey = key;
+
+  els.queueTray.replaceChildren();
+  els.queueTray.hidden = list.length === 0;
+  if (!list.length) return;
+
+  const head = document.createElement('div');
+  head.className = 'queue-head';
+  head.textContent = `排队中 · ${list.length}`;
+  els.queueTray.appendChild(head);
+
+  for (const item of list) {
+    const row = document.createElement('div');
+    row.className = 'queue-row';
+    const text = document.createElement('span');
+    text.className = 'queue-text';
+    text.textContent = item.text;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'queue-remove';
+    btn.title = '取消排队';
+    btn.setAttribute('aria-label', '取消排队');
+    btn.textContent = '×';
+    btn.onclick = () => api('/api/chat/queue/remove', { id: item.id }).catch((e) => showError(e.message));
+    row.appendChild(text);
+    row.appendChild(btn);
+    els.queueTray.appendChild(row);
   }
 }
 
@@ -495,6 +523,7 @@ function render() {
   renderSidebar(agy, isOnline);
   timeline.renderMessages(agy, isOnline);
   renderPermissions(agy.pendingPermissions);
+  renderQueue(agy.queuedPrompts);
   updateSendButton();
 }
 
@@ -516,7 +545,8 @@ async function doDisconnect() {
 }
 
 async function doSend() {
-  if (submitting || !gatewayOnline || snapshot?.agy.status !== 'connected') return;
+  const st = snapshot?.agy.status;
+  if (submitting || !gatewayOnline || (st !== 'connected' && st !== 'busy')) return;
   const draft = els.promptInput.value;
   const text = draft.trim();
   if (!text) return;
@@ -553,13 +583,16 @@ els.applyCwdBtn.onclick = async () => {
   }
 };
 
+els.stopBtn.onclick = () => {
+  if (gatewayOnline && snapshot?.agy.status === 'busy') {
+    api('/api/chat/cancel', {}).catch(e => showError(e.message));
+  }
+};
 els.sendBtn.onclick = () => {
-  if (snapshot?.agy.status === 'busy') {
-    if (gatewayOnline) api('/api/chat/cancel', {}).catch(e => showError(e.message));
-  } else doSend();
+  doSend();
 };
 els.promptInput.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && snapshot?.agy.status !== 'busy') {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
     if (!els.sendBtn.disabled) doSend();
   }
@@ -620,10 +653,12 @@ function requirePairing() {
   snapshot = null;
   timeline.clear();
   els.permTray.replaceChildren();
+  els.queueTray.replaceChildren();
+  els.queueTray.hidden = true;
   els.projectTree.replaceChildren();
   els.agentList.replaceChildren();
   els.configSheetBody.replaceChildren();
-  lastSidebarKey = lastPermKey = lastConfigKey = '';
+  lastSidebarKey = lastPermKey = lastConfigKey = lastQueueKey = '';
   els.accountPopover.classList.remove('show');
   els.approvalPopover.classList.remove('show');
   closeDrawer();

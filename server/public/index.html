@@ -46,6 +46,7 @@
       <section class="perm-tray" id="permTray" aria-label="待审批操作"></section>
 
       <footer class="composer-shell">
+        <section class="queue-tray" id="queueTray" aria-label="排队消息" hidden></section>
         <div class="composer-frame">
           <div class="composer-card">
             <textarea id="promptInput" rows="1" aria-label="消息" placeholder="输入任何问题..."></textarea>
@@ -100,6 +101,11 @@
                     <span class="approval-check">✓</span>
                   </button>
                 </div>
+                <button class="stop-circle" id="stopBtn" title="停止当前回复" aria-label="停止当前回复" hidden>
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="4" y="4" width="16" height="16" rx="3"></rect>
+                  </svg>
+                </button>
                 <button class="send-circle" id="sendBtn" disabled title="发送" aria-label="发送">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <line x1="5" y1="12" x2="19" y2="12"></line>

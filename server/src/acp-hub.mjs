@@ -348,6 +348,7 @@ export class AgyAcpHub extends SessionBuffer {
     this.sessionTitle = '新对话';
     this.sessions = [];
     this.approvalPolicy = 'ask'; // ask | turbo (resets to 'ask' on server restart)
+    this.queuedPrompts = [];
     this.pendingPermissions = new Map();
     this.child = null;
     this.connection = null;
@@ -502,6 +503,7 @@ export class AgyAcpHub extends SessionBuffer {
       cwd: this.cwd,
       configOptions: this.configOptions,
       approvalPolicy: this.approvalPolicy,
+      queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt }) => ({ id, text, createdAt })),
       sessions: activeSessions,
       projects: this.buildProjectsTree(),
       messages: this.messages,
@@ -668,6 +670,7 @@ export class AgyAcpHub extends SessionBuffer {
     this.sessionTitle = stage.sessionTitle || title;
     this.messages = stage.messages || [];
     this.activeAssistantMsgId = null;
+    this.queuedPrompts = [];
     this.trimHistory();
     this.configOptions = normalizeOptions(res.configOptions ?? stage.configOptions);
     this.tier = res._meta?.antigravity?.tier ?? this.tier;
@@ -706,13 +709,16 @@ export class AgyAcpHub extends SessionBuffer {
     });
   }
 
-  // Deliberately synchronous until the turn has been reserved and published.
-  sendPrompt(text) {
-    const clean = typeof text === 'string' ? text.trim() : '';
-    if (!clean) throw Object.assign(new Error('请输入内容'), { status: 400 });
-    if (clean.length > MAX_TEXT) throw Object.assign(new Error('消息过长'), { status: 413 });
-    if (this.transitioning) throw conflict('正在切换会话');
-    this.requireSession();
+  removeQueuedPrompt(id) {
+    if (typeof id !== 'string' || !id) return false;
+    const before = this.queuedPrompts.length;
+    this.queuedPrompts = this.queuedPrompts.filter((q) => q.id !== id);
+    if (this.queuedPrompts.length === before) return false;
+    this.emitChange('queue_changed');
+    return true;
+  }
+
+  startTurn(clean) {
     if (!this.messages.length && this.sessionTitle === '新对话') this.sessionTitle = clean.slice(0, 24);
     const assistant = { id: crypto.randomUUID(), role: 'assistant', text: '', blocks: [],
       streaming: true, stopReason: null, createdAt: Date.now() };
@@ -724,6 +730,24 @@ export class AgyAcpHub extends SessionBuffer {
     this.error = null;
     this.emitChange('prompt_started');
     return this.runTurn(this.turn, clean);
+  }
+
+  // Deliberately synchronous until the turn or queue entry has been reserved and published.
+  sendPrompt(text) {
+    const clean = typeof text === 'string' ? text.trim() : '';
+    if (!clean) throw Object.assign(new Error('请输入内容'), { status: 400 });
+    if (clean.length > MAX_TEXT) throw Object.assign(new Error('消息过长'), { status: 413 });
+    if (this.transitioning) throw conflict('正在切换会话');
+    if (!this.connection || !this.sessionId) throw conflict('请先连接 Antigravity');
+    if (this.turn) {
+      if (this.turn.cancelling) throw conflict('正在停止当前回复，请稍候');
+      if (this.queuedPrompts.length >= 20) throw conflict('排队消息已达上限（20 条）');
+      this.queuedPrompts.push({ id: crypto.randomUUID(), text: clean, createdAt: Date.now() });
+      this.emitChange('queue_changed');
+      return Promise.resolve({ queued: true });
+    }
+    if (this.status !== 'connected') throw conflict('请先连接并等待当前操作结束');
+    return this.startTurn(clean);
   }
 
   async runTurn(turn, text) {
@@ -750,6 +774,11 @@ export class AgyAcpHub extends SessionBuffer {
         this.trimHistory();
         this.emitChange(msg.error ? 'prompt_error' : 'prompt_finished');
         void this.refreshSessionsSafe();
+        if (!turn.cancelling && !msg.error && this.connection &&
+            this.sessionId === turn.sessionId && !this.transitioning && this.queuedPrompts.length > 0) {
+          const next = this.queuedPrompts.shift();
+          this.startTurn(next.text).catch(() => {});
+        }
       }
     }
   }
@@ -758,6 +787,7 @@ export class AgyAcpHub extends SessionBuffer {
     const turn = this.turn;
     if (!turn || turn.cancelling) return;
     turn.cancelling = true;
+    this.queuedPrompts = [];
     this.clearPermissions();
     this.emitChange('cancelling');
     const recover = () => {
@@ -869,6 +899,7 @@ export class AgyAcpHub extends SessionBuffer {
     clearTimeout(this.turn?.timer);
     this.turn = null;
     this.replay = null;
+    this.queuedPrompts = [];
     this.clearPermissions();
     const { connection, child } = this;
     this.connection = null;
