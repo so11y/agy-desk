@@ -97,7 +97,6 @@ function App() {
   const notice = signal("");
   const cwdDraft = signal("");
   const cwdEdited = signal(false);
-  const customUrlDraft = signal("");
   const connecting = signal(false);
   const qrSrc = signal("");
   let qrKey = "";
@@ -349,18 +348,7 @@ function App() {
   const onLogoutDevtunnel = async () => {
     try {
       await api("/api/tunnel/devtunnel/logout", {});
-      flash("已退出微软隧道登录");
-    } catch (err) {
-      flash(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  const onApplyCustomTunnel = async () => {
-    try {
-      await api("/api/tunnel/custom", {
-        url: customUrlDraft().trim(),
-      });
-      flash("已更新远程隧道地址与二维码");
+      flash("已退出隧道登录");
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
     }
@@ -369,7 +357,6 @@ function App() {
   const onStopTunnel = async () => {
     try {
       await api("/api/tunnel/stop", {});
-      customUrlDraft.set("");
       flash("已切回局域网模式");
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
@@ -615,7 +602,7 @@ function App() {
             <View class="pt-3 border-t border-[#E6E8EE] flex-col gap-2.5">
               <View class="flex-row items-center justify-between">
                 <Text class="text-xs font-semibold text-[#8C94A3]">
-                  内置公网隧道（VS Code 同款）
+                  公网隧道
                 </Text>
                 {tunnelState()?.devtunnelAuth?.loggedIn ? (
                   <Button
@@ -737,37 +724,13 @@ function App() {
                 </Button>
               )}
 
-              <Input
-                value={customUrlDraft()}
-                onChange={(e) => customUrlDraft.set(e.value)}
-                placeholder="或手动填公网 URL（如 frp / 反代地址）"
-                class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2 text-xs text-[#1F2329]"
-              />
-              <View class="flex-row gap-2">
-                <Button
-                  disabled={!serverOnline()}
-                  onPress={onApplyCustomTunnel}
-                  class="flex-1 rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
-                >
-                  <Text class="text-xs text-[#1F2329]">应用手动地址</Text>
-                </Button>
-                {tunnelState()?.mode === "custom_url" ? (
-                  <Button
-                    disabled={!serverOnline()}
-                    onPress={onStopTunnel}
-                    class="rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
-                  >
-                    <Text class="text-xs text-[#1F2329]">切回局域网</Text>
-                  </Button>
-                ) : null}
-                <Button
-                  disabled={!serverOnline()}
-                  onPress={onRotatePairing}
-                  class="flex-1 rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
-                >
-                  <Text class="text-xs text-[#5C6472]">刷新码 / 踢手机</Text>
-                </Button>
-              </View>
+              <Button
+                disabled={!serverOnline()}
+                onPress={onRotatePairing}
+                class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
+              >
+                <Text class="text-xs text-[#5C6472]">刷新码 / 踢手机</Text>
+              </Button>
             </View>
           </View>
         </View>
