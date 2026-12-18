@@ -185,3 +185,16 @@ test('URL selection matches exact first-label port, excludes inspection and expl
     assert.equal(extractDevtunnelPublicUrl(bad, 3188), null);
   }
 });
+
+test('dedicated port check accepts devtunnel 1.0.1338 headerOptionDescription and rejects rewritten headers', async t => {
+  const { manager: m, reply, children } = cli(t);
+  const badDesc = tunnel([{ portNumber: 3188, protocol: 'http', headerOptionDescription: '  (Host:localhost, Origin:unchanged))' }], 'bad-1338');
+  const goodDesc = tunnel([{ portNumber: 3188, protocol: 'http', headerOptionDescription: '  (Host:unchanged, Origin:unchanged))' }], 'demo-1338');
+  const start = m.startDevtunnel('mock');
+  await reply(['user', 'show'], signedIn);
+  await reply(['list'], { tunnels: [badDesc, goodDesc] });
+  await reply(['show', 'bad-1338'], { tunnel: badDesc });
+  await reply(['show', 'demo-1338'], { tunnel: goodDesc });
+  await start;
+  assert.deepEqual(children[0].args, ['host', 'demo-1338']);
+});

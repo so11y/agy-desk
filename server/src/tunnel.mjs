@@ -58,7 +58,8 @@ function hasDedicatedPort(tunnel, port) {
   if (!Array.isArray(tunnel?.ports) || tunnel.ports.length !== 1) return false;
   const p = tunnel.ports[0];
   if (Number(p?.portNumber) !== port || p.protocol?.toLowerCase() !== 'http') return false;
-  // The CLI flattens options, while the service contract nests them under options.
+  // The CLI 1.0.1338 reports header options in headerOptionDescription; newer builds or service contracts use structured fields.
+  const desc = String(p.headerOptionDescription || tunnel.headerOptionDescription || '');
   return ['host', 'origin'].every(key => {
     const flag = key === 'host' ? 'isHostHeaderUnchanged' : 'isOriginHeaderUnchanged';
     for (const level of [p, p.options, tunnel, tunnel.options]) {
@@ -66,7 +67,7 @@ function hasDedicatedPort(tunnel, port) {
       const header = level?.[key + 'Header'];
       if (header != null) return String(header).toLowerCase() === 'unchanged';
     }
-    return false;
+    return new RegExp(`\\b${key}\\s*:\\s*unchanged\\b`, 'i').test(desc);
   });
 }
 
