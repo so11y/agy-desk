@@ -615,13 +615,14 @@ function App() {
                 ) : null}
               </View>
 
-              <Text class="text-xs text-[#5C6472]">
-                {tunnelState()?.devtunnelAuth?.status === "logging_in"
-                  ? `请在打开的 ${tunnelState()?.devtunnelAuth?.provider === "GitHub" ? "GitHub" : "微软"} 页面粘贴下方验证码完成登录，成功后自动开启隧道：`
-                  : tunnelState()?.devtunnelAuth?.loggedIn
-                    ? `隧道账号已登录${tunnelState()?.devtunnelAuth?.account ? `：${tunnelState()?.devtunnelAuth?.account}` : ""}`
-                    : "首次任选 GitHub 或微软登录一次（自动弹页并复制验证码），之后一键直连"}
-              </Text>
+              {tunnelState()?.devtunnelAuth?.status === "logging_in" ||
+              !tunnelState()?.devtunnelAuth?.loggedIn ? (
+                <Text class="text-xs text-[#5C6472]">
+                  {tunnelState()?.devtunnelAuth?.status === "logging_in"
+                    ? `请在打开的 ${tunnelState()?.devtunnelAuth?.provider === "GitHub" ? "GitHub" : "微软"} 页面粘贴下方验证码完成登录，成功后自动开启隧道：`
+                    : "首次任选 GitHub 或微软登录一次，之后一键直连"}
+                </Text>
+              ) : null}
 
               {tunnelState()?.devtunnelAuth?.status === "logging_in" ? (
                 <View class="rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] p-3 flex-col gap-2">
