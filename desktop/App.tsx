@@ -13,9 +13,12 @@ import {
 } from "nsh";
 import { Button, Input } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
+import { connect as connectSocket, type WebSocketConnection } from "websocket";
 
-const API_BASE = "http://127.0.0.1:3188";
-const WS_URL = "ws://127.0.0.1:3188/ws";
+const port = process.env.AGY_DESK_PORT || "3188";
+const API_BASE = `http://127.0.0.1:${port}`;
+const WS_URL = `ws://127.0.0.1:${port}/ws`;
+const desktopHeaders = { "X-Agy-Desktop-Token": process.env.AGY_DESK_ADMIN_TOKEN || "" };
 
 interface AgentItem {
   id: string;
@@ -51,6 +54,8 @@ interface PermissionItem {
 }
 
 interface Snapshot {
+  instanceId: string;
+  revision: number;
   agents: AgentItem[];
   tunnelTools: { cloudflared: string | null; frpc: string | null };
   agy: {
@@ -74,7 +79,6 @@ interface Snapshot {
     publicUrl: string | null;
     pairingUrl: string;
     tokenVersion: number;
-    customCommand: string;
     error: string | null;
   };
   clients: {
@@ -105,7 +109,11 @@ function App() {
   const cwdDraft = signal("");
   const cwdEdited = signal(false);
   const customUrlDraft = signal("");
-  const customCmdDraft = signal("");
+  const connecting = signal(false);
+  const qrSrc = signal("");
+  let qrKey = "";
+  let closed = false;
+  let current: Snapshot | null = null;
 
   effect(() => {
     try {
@@ -125,7 +133,22 @@ function App() {
   };
 
   const applySnapshot = (next: Snapshot) => {
+    if (closed || (current && (next.instanceId !== current.instanceId || next.revision <= current.revision))) return;
+    current = next;
     snapshot.set(next);
+    const key = next.tunnel.pairingUrl;
+    if (key !== qrKey) {
+      qrKey = key;
+      qrSrc.set("");
+      api("/api/qr").then(({ dataUrl }) => {
+        if (!closed && qrKey === key && dataUrl) qrSrc.set(dataUrl);
+      }).catch(() => {
+        if (!closed && qrKey === key) {
+          qrKey = "";
+          flash("二维码加载失败，请重新连接网关");
+        }
+      });
+    }
     if (!cwdEdited() && next.agy.cwd) {
       cwdDraft.set(next.agy.cwd);
     }
@@ -134,59 +157,58 @@ function App() {
   async function api(path: string, body?: Record<string, unknown>) {
     const res = await fetch(`${API_BASE}${path}`, {
       method: body ? "POST" : "GET",
-      headers: body ? { "Content-Type": "application/json" } : undefined,
+      headers: body ? { ...desktopHeaders, "Content-Type": "application/json" } : desktopHeaders,
       body: body ? JSON.stringify(body) : undefined,
     });
     const data = (await res.json()) as {
       ok?: boolean;
       error?: string;
       snapshot?: Snapshot;
+      dataUrl?: string;
     };
     if (!res.ok || data.ok === false) {
       throw new Error(data.error || `请求失败 (${res.status})`);
     }
-    if (data.snapshot) {
+    if (data.snapshot && !closed) {
+      if (path === "/api/state" && data.snapshot.instanceId !== current?.instanceId) current = null;
       applySnapshot(data.snapshot);
     }
     return data;
   }
 
   effect(() => {
-    let closed = false;
-    let ws: WebSocket | null = null;
+    let socket: WebSocketConnection | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = async () => {
       if (closed) return;
+      let active: WebSocketConnection | null = null;
       try {
         await api("/api/state");
+        if (closed) return;
+        active = await connectSocket(WS_URL, { headers: desktopHeaders });
+        if (closed) return;
+        socket = active;
         serverOnline.set(true);
+        while (!closed) {
+          const packet = await active.read();
+          if (packet === null || closed) break;
+          if (typeof packet !== "string") continue;
+          const msg = JSON.parse(packet) as { snapshot?: Snapshot };
+          if (msg.snapshot) applySnapshot(msg.snapshot);
+        }
       } catch {
-        serverOnline.set(false);
-        timer = setTimeout(connect, 2000);
-        return;
-      }
-
-      try {
-        ws = new WebSocket(WS_URL);
-        ws.onopen = () => serverOnline.set(true);
-        ws.onmessage = (ev) => {
-          try {
-            const msg = JSON.parse(String(ev.data)) as { snapshot?: Snapshot };
-            if (msg.snapshot) applySnapshot(msg.snapshot);
-          } catch {
-            // ignore
-          }
-        };
-        ws.onclose = () => {
-          if (closed) return;
+        // A new connection fetches an authoritative state before subscribing.
+      } finally {
+        socket = null;
+        if (active) {
+          try { await active.close(); } catch {}
+          active.dispose();
+        }
+        if (!closed) {
           serverOnline.set(false);
           timer = setTimeout(connect, 2000);
-        };
-        ws.onerror = () => ws?.close();
-      } catch {
-        serverOnline.set(false);
-        timer = setTimeout(connect, 2000);
+        }
       }
     };
 
@@ -194,11 +216,7 @@ function App() {
     cleanup(() => {
       closed = true;
       if (timer) clearTimeout(timer);
-      try {
-        ws?.close();
-      } catch {
-        // ignore
-      }
+      socket?.close().catch(() => {});
     });
   });
 
@@ -219,13 +237,9 @@ function App() {
 
   const isAgyBusy = computed(() => agyState()?.status === "busy");
 
-  const qrSrc = computed(() => {
-    const t = tunnelState();
-    if (!t) return "";
-    return `${API_BASE}/api/qr.png?v=${t.tokenVersion}&u=${encodeURIComponent(t.pairingUrl)}`;
-  });
-
   const onToggleAgy = async () => {
+    if (connecting() || agyState()?.status === "connecting") return;
+    connecting.set(true);
     try {
       if (isAgyConnected()) {
         await api("/api/agents/agy/disconnect", {});
@@ -239,20 +253,23 @@ function App() {
       }
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
+    } finally {
+      connecting.set(false);
     }
   };
 
   const onApplyCwd = async () => {
+    if (connecting() || agyState()?.status === "connecting") return;
+    if (!isAgyConnected()) return onToggleAgy();
+    connecting.set(true);
     try {
-      if (isAgyConnected()) {
-        await api("/api/session/new", { cwd: cwdDraft().trim() || undefined });
-        cwdEdited.set(false);
-        flash("已切换目录并新建会话");
-      } else {
-        await onToggleAgy();
-      }
+      await api("/api/session/new", { cwd: cwdDraft().trim() || undefined });
+      cwdEdited.set(false);
+      flash("已切换目录并新建会话");
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
+    } finally {
+      connecting.set(false);
     }
   };
 
@@ -276,14 +293,18 @@ function App() {
   const onCopyUrl = async () => {
     const url = tunnelState()?.pairingUrl;
     if (!url) return;
-    await Clipboard.writeText(url);
-    flash("已复制配对链接");
+    try {
+      const result = await Clipboard.writeText(url);
+      flash(result === "written" ? "已复制配对链接" : result === "requested" ? "已请求复制" : "复制失败");
+    } catch { flash("复制失败"); }
   };
 
   const onOpenBrowser = async () => {
     const url = tunnelState()?.pairingUrl;
     if (!url) return;
-    await openUrl(url);
+    try {
+      if (!(await openUrl(url)).opened) flash("无法打开浏览器");
+    } catch { flash("无法打开浏览器"); }
   };
 
   const onRotatePairing = async () => {
@@ -308,7 +329,6 @@ function App() {
     try {
       await api("/api/tunnel/custom", {
         url: customUrlDraft().trim(),
-        command: customCmdDraft().trim(),
       });
       flash("已更新远程隧道地址与二维码");
     } catch (err) {
@@ -320,7 +340,6 @@ function App() {
     try {
       await api("/api/tunnel/stop", {});
       customUrlDraft.set("");
-      customCmdDraft.set("");
       flash("已切回局域网模式");
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
@@ -343,7 +362,7 @@ function App() {
           <Text class="text-xs text-[#8C94A3]">
             {serverOnline()
               ? [
-                  "网关 :3188",
+                  `网关 :${port}`,
                   agyState()?.account?.email,
                   agyState()?.tier?.name,
                 ]
@@ -411,6 +430,7 @@ function App() {
                 <Button
                   disabled={
                     !serverOnline() ||
+                    connecting() ||
                     !agyAgent()?.found ||
                     agyState()?.status === "connecting"
                   }
@@ -474,7 +494,7 @@ function App() {
                 class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2 text-xs text-[#1F2329]"
               />
               <Button
-                disabled={!serverOnline() || isAgyBusy()}
+                disabled={!serverOnline() || isAgyBusy() || connecting() || agyState()?.status === "connecting"}
                 onPress={onApplyCwd}
                 class="rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-2 items-center disabled:opacity-45"
               >
@@ -498,6 +518,7 @@ function App() {
                     <View class="flex-row flex-wrap gap-1.5">
                       {cfg.options.map((opt) => (
                         <Button
+                          disabled={!serverOnline() || isAgyBusy() || connecting()}
                           onPress={() => onSetConfig(cfg.id, opt.value)}
                           class={
                             opt.value === cfg.currentValue
@@ -532,7 +553,7 @@ function App() {
                     </Text>
                     {p.rawInput ? (
                       <Text class="text-xs text-[#78350F]">
-                        {JSON.stringify(p.rawInput)}
+                        {typeof p.rawInput === "string" ? p.rawInput : JSON.stringify(p.rawInput)}
                       </Text>
                     ) : null}
                     <View class="flex-row flex-wrap gap-2">
@@ -617,13 +638,6 @@ function App() {
                 placeholder="公网 URL（如 https://xxx-3188.asse.devtunnels.ms）"
                 class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2 text-xs text-[#1F2329]"
               />
-              <Input
-                value={customCmdDraft()}
-                onChange={(e) => customCmdDraft.set(e.value)}
-                placeholder="可选隧道命令（如 frpc -c frpc.toml）"
-                class="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2 text-xs text-[#1F2329]"
-              />
-
               <View class="flex-row gap-2">
                 <Button
                   disabled={!serverOnline()}
@@ -643,11 +657,11 @@ function App() {
 
               <View class="flex-row gap-2">
                 <Button
-                  disabled={!serverOnline()}
+                  disabled={!serverOnline() || !snapshot()?.tunnelTools.cloudflared}
                   onPress={onStartCloudflared}
                   class="flex-1 rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-1.5 items-center disabled:opacity-45"
                 >
-                  <Text class="text-xs text-[#5C6472]">一键 Cloudflared</Text>
+                  <Text class="text-xs text-[#5C6472]">{snapshot()?.tunnelTools.cloudflared ? "一键 Cloudflared" : "未安装 Cloudflared"}</Text>
                 </Button>
                 <Button
                   disabled={!serverOnline()}

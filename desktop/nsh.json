@@ -8,6 +8,7 @@
     "network": {
       "hosts": ["127.0.0.1", "localhost"]
     },
+    "process": { "env": ["AGY_DESK_ADMIN_TOKEN", "AGY_DESK_PORT"] },
     "clipboard": true,
     "openUrl": true
   }

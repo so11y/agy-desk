@@ -1,4 +1,4 @@
-import { expect, open, test } from "nsh/test";
+import { expect, open, test, type LayoutTreeNode } from "nsh/test";
 
 test("renders Agy Desk with Antigravity and disabled Codex controls", async () => {
   const app = await open("./App.tsx");
@@ -7,4 +7,34 @@ test("renders Agy Desk with Antigravity and disabled Codex controls", async () =
   expect(texts).toContain("Antigravity (agy)");
   expect(texts).toContain("Codex (codex)");
   expect(texts).toContain("连接 Codex（暂未启用）");
+});
+
+test("loads the pairing image through the authenticated JSON endpoint", async () => {
+  const snapshot = {
+    instanceId: "test", revision: 1, agents: [], tunnelTools: {},
+    agy: { status: "disconnected", cwd: "", configOptions: [], pendingPermissions: [] },
+    tunnel: { pairingUrl: "https://example.invalid/?token=pairing", tokenVersion: 1 },
+    clients: { remote: 0 },
+  };
+  const app = await open("./App.tsx", {
+    network: {
+      "GET http://127.0.0.1:*/api/state": { body: { ok: true, snapshot } },
+      "GET http://127.0.0.1:*/api/qr": {
+        body: {
+          ok: true,
+          dataUrl: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=",
+        },
+      },
+    },
+  });
+  const requests = app.requests();
+  const qr = requests.find(r => r.url.endsWith("/api/qr"));
+  expect(Boolean(qr)).toBe(true);
+  expect(requests.some(r => r.url.includes("token="))).toBe(false);
+  expect(Object.keys(qr?.headers ?? {}).some(k => k.toLowerCase() === "x-agy-desktop-token")).toBe(true);
+  function hasImage(nodes: LayoutTreeNode[]): boolean {
+    return nodes.some(node => node.type === "image" || hasImage(node.children));
+  }
+  expect(hasImage(app.layoutTree())).toBe(true);
+  expect(app.texts()).toContain("未安装 Cloudflared");
 });

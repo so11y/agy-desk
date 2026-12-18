@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+function isFile(candidate) {
+  try { return fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(); }
+  catch { return false; }
+}
+
 function findInPath(cmdName, fallbackPaths = []) {
   const pathEnv = process.env.PATH || process.env.Path || '';
   const dirs = pathEnv.split(path.delimiter).filter(Boolean);
@@ -11,25 +16,29 @@ function findInPath(cmdName, fallbackPaths = []) {
   for (const dir of dirs) {
     for (const ext of exts) {
       const candidate = path.join(dir, cmdName + ext.toLowerCase());
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      if (isFile(candidate)) {
         return candidate;
       }
       const candidateUpper = path.join(dir, cmdName + ext);
-      if (fs.existsSync(candidateUpper) && fs.statSync(candidateUpper).isFile()) {
+      if (candidateUpper !== candidate && isFile(candidateUpper)) {
         return candidateUpper;
       }
     }
   }
 
   for (const fb of fallbackPaths) {
-    if (fb && fs.existsSync(fb) && fs.statSync(fb).isFile()) {
+    if (fb && isFile(fb)) {
       return fb;
     }
   }
   return null;
 }
 
-export function discoverAgents() {
+let cached;
+let expires = 0;
+
+export function discoverAgents(refresh = false) {
+  if (!refresh && cached && Date.now() < expires) return cached;
   const localAppData = process.env.LOCALAPPDATA || '';
   const agyPath = findInPath('agy', [
     path.join(localAppData, 'agy', 'bin', 'agy.exe'),
@@ -38,7 +47,7 @@ export function discoverAgents() {
   const cloudflaredPath = findInPath('cloudflared', []);
   const frpcPath = findInPath('frpc', []);
 
-  return {
+  cached = {
     agents: [
       {
         id: 'agy',
@@ -62,8 +71,16 @@ export function discoverAgents() {
       },
     ],
     tunnelTools: {
-      cloudflared: cloudflaredPath,
+      cloudflared: process.platform !== 'win32' || /\.exe$/i.test(cloudflaredPath || '') ? cloudflaredPath : null,
       frpc: frpcPath,
     },
   };
+  expires = Date.now() + 15_000;
+  return cached;
+}
+
+// Gateway credentials must never be inherited by the agent or tunnel.
+export function childEnvironment() {
+  return Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => !/^AGY_DESK_(ADMIN_TOKEN|RUNTIME_FILE)$/i.test(key)));
 }

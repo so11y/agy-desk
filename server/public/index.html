@@ -54,8 +54,8 @@
       position: fixed;
       left: 0;
       right: 0;
-      top: 0;
-      height: 100%;
+      top: var(--visible-top, 0px);
+      height: var(--visible-height, 100%);
       display: flex;
       overflow: hidden;
       background: var(--bg);
@@ -661,6 +661,10 @@
 
     /* Permissions */
     .perm-tray {
+      max-height: min(34vh, calc(var(--visible-height, 100vh) * .34));
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      overflow-wrap: anywhere;
       padding: 0 14px;
       max-width: 780px;
       width: 100%;
@@ -886,14 +890,22 @@
       background: rgba(15, 23, 42, 0.35);
       z-index: 40;
     }
-    .menu-btn { display: none; }
+    .auth-overlay, .sheet-backdrop, .drawer-backdrop {
+      top: var(--visible-top, 0px);
+      bottom: auto;
+      height: var(--visible-height, 100%);
+      overflow-y: auto;
+    }
+    .auth-box { margin: auto; }
+    button.menu-btn { display: none; }
 
     @media (max-width: 768px) {
-      .menu-btn { display: inline-flex; }
+      button.menu-btn { display: inline-flex; }
       .sidebar {
         position: fixed;
-        top: 0;
-        bottom: 0;
+        top: var(--visible-top, 0px);
+        bottom: auto;
+        height: var(--visible-height, 100%);
         left: 0;
         z-index: 45;
         transform: translateX(-105%);
@@ -1062,6 +1074,7 @@
     let reconnectTimer = null;
     let gatewayOnline = true;
     let checkingOnline = false;
+    let submitting = false;
 
     const msgDomMap = new Map();
     let lastSidebarKey = '';
@@ -1070,29 +1083,38 @@
 
     // 1. VisualViewport lock for mobile soft keyboard
     let baselineHeight = window.innerHeight;
+    let viewportWidth = window.innerWidth;
     function syncViewport() {
       const vv = window.visualViewport;
       const h = vv ? Math.round(vv.height) : window.innerHeight;
       const top = vv ? Math.max(0, Math.round(vv.offsetTop)) : 0;
-      if (h > baselineHeight) baselineHeight = h;
-
-      els.appShell.style.height = h + 'px';
-      els.appShell.style.top = top + 'px';
-
-      const kbOpen = baselineHeight - h > 120;
+      const atBottom = els.messages.scrollHeight - els.messages.scrollTop - els.messages.clientHeight < 95;
+      const editable = document.activeElement?.matches('textarea, input, [contenteditable="true"]');
+      if (viewportWidth !== window.innerWidth) {
+        viewportWidth = window.innerWidth;
+        baselineHeight = Math.max(window.innerHeight, h);
+      } else if (!editable && top === 0) {
+        baselineHeight = h;
+      } else {
+        baselineHeight = Math.max(baselineHeight, h);
+      }
+      document.documentElement.style.setProperty('--visible-height', h + 'px');
+      document.documentElement.style.setProperty('--visible-top', top + 'px');
+      const kbOpen = Boolean(editable && baselineHeight - h > 120);
       const wasOpen = document.body.classList.contains('kb-open');
       document.body.classList.toggle('kb-open', kbOpen);
-
-      if (kbOpen && !wasOpen) {
-        requestAnimationFrame(() => {
-          els.messages.scrollTop = els.messages.scrollHeight;
-        });
+      if (kbOpen && !wasOpen && atBottom) {
+        requestAnimationFrame(() => { els.messages.scrollTop = els.messages.scrollHeight; });
       }
-      if (!kbOpen && top === 0 && window.scrollY !== 0) {
-        window.scrollTo(0, 0);
-      }
+      if (!kbOpen && top === 0 && window.scrollY !== 0) window.scrollTo(0, 0);
     }
 
+    window.addEventListener('orientationchange', () => {
+      viewportWidth = 0;
+      requestAnimationFrame(syncViewport);
+    });
+    document.addEventListener('focusin', syncViewport);
+    document.addEventListener('focusout', () => setTimeout(syncViewport, 80));
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', syncViewport);
       window.visualViewport.addEventListener('scroll', syncViewport);
@@ -1151,25 +1173,36 @@
       document.body.appendChild(ta);
       ta.focus();
       ta.select();
-      document.execCommand('copy');
-      ta.remove();
+      try {
+        if (!document.execCommand('copy')) throw new Error('复制失败');
+      } finally { ta.remove(); }
     }
 
     async function api(path, body) {
-      const res = await fetch(path, {
-        method: body === undefined ? 'GET' : 'POST',
-        headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      });
-      if (res.status === 401) {
-        els.authOverlay.classList.add('show');
-        throw new Error('未认证');
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), path === '/api/state' ? 8000 : 65000);
+      try {
+        const res = await fetch(path, {
+          signal: controller.signal,
+          method: body === undefined ? 'GET' : 'POST',
+          headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        });
+        if (res.status === 401) {
+          requirePairing();
+          throw new Error('未认证');
+        }
+        const data = await res.json();
+        if (!res.ok || data.ok === false) {
+          throw new Error(data.error || `请求失败 (${res.status})`);
+        }
+        if (path !== '/api/state' && data.snapshot && !authRequired && snapshot?.instanceId === data.snapshot.instanceId) {
+          acceptSnapshot(data.snapshot);
+        }
+        return data;
+      } finally {
+        clearTimeout(timer);
       }
-      const data = await res.json();
-      if (!res.ok || data.ok === false) {
-        throw new Error(data.error || `请求失败 (${res.status})`);
-      }
-      return data;
     }
 
     function escapeHtml(s) {
@@ -1206,25 +1239,47 @@
     }
 
     function renderMarkdown(text) {
-      const raw = String(text || '');
-      const parts = raw.split(/```([\w-]*)\n?([\s\S]*?)```/g);
-      let html = '';
-      for (let i = 0; i < parts.length; i += 3) {
-        const plain = parts[i] || '';
-        if (plain) {
-          const escaped = escapeHtml(plain)
-            .replace(/`([^`]+)`/g, '<code>$1</code>')
-            .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-            .replace(/\n\n+/g, '</p><p>')
-            .replace(/\n/g, '<br/>');
-          html += `<p>${escaped}</p>`;
+      const html = [];
+      let plain = [];
+      let code = null;
+      let fence = '';
+      const emphasis = s => escapeHtml(s).replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+      function flush() {
+        if (!plain.length) return;
+        const paragraphs = plain.join('\n').split(/\n{2,}/);
+        for (const p of paragraphs) {
+          if (!p) continue;
+          const inline = p.split(/(`[^`\n]+`)/g).map((part, i) =>
+            i % 2 ? '<code>' + escapeHtml(part.slice(1, -1)) + '</code>' : emphasis(part));
+          html.push('<p>' + inline.join('').replace(/\n/g, '<br/>') + '</p>');
         }
-        if (i + 2 < parts.length) {
-          const code = escapeHtml(parts[i + 2] || '');
-          html += `<pre><code>${code}</code></pre>`;
-        }
+        plain = [];
       }
-      return html;
+      const pushCode = () => html.push('<pre><code>' + escapeHtml(code.join('\n')) + '</code></pre>');
+      for (const line of String(text || '').replace(/\r\n?/g, '\n').split('\n')) {
+        if (code !== null) {
+          const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+          if (close && close[1][0] === fence[0] && close[1].length >= fence.length) {
+            pushCode();
+            code = null;
+          } else code.push(line);
+          continue;
+        }
+        const open = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+        if (open) {
+          flush();
+          fence = open[1];
+          const rest = open[2].trimEnd();
+          if (rest.endsWith(fence)) {
+            html.push('<pre><code>' + escapeHtml(rest.slice(0, -fence.length)) + '</code></pre>');
+          } else {
+            code = [];
+          }
+        } else plain.push(line);
+      }
+      if (code !== null) pushCode();
+      flush();
+      return html.join('');
     }
 
     function showError(msg) {
@@ -1252,12 +1307,12 @@
         els.sendBtn.textContent = '■';
         els.sendBtn.title = '停止';
         els.sendBtn.className = 'send-circle stop';
-        els.sendBtn.disabled = false;
+        els.sendBtn.disabled = !gatewayOnline;
       } else {
         els.sendBtn.textContent = '→';
         els.sendBtn.title = '发送';
         els.sendBtn.className = 'send-circle';
-        els.sendBtn.disabled = !isOnline || !els.promptInput.value.trim();
+        els.sendBtn.disabled = submitting || !isOnline || !els.promptInput.value.trim();
       }
     }
 
@@ -1305,6 +1360,7 @@
 
     function renderSidebar(agy, isOnline) {
       const sidebarKey = JSON.stringify({
+        gatewayOnline,
         agents: snapshot.agents,
         status: agy.status,
         sessionId: agy.sessionId,
@@ -1338,11 +1394,12 @@
         } else if (active) {
           btn.textContent = '断开连接';
           btn.className = 'danger';
+          btn.disabled = !gatewayOnline;
           btn.onclick = () => doDisconnect();
         } else {
           btn.textContent = agy.status === 'connecting' ? '连接中...' : '连接 Antigravity';
           btn.className = 'primary';
-          btn.disabled = !a.found || agy.status === 'connecting';
+          btn.disabled = !gatewayOnline || !a.found || agy.status === 'connecting';
           btn.onclick = () => { doConnect(); closeDrawer(); };
         }
         card.appendChild(btn);
@@ -1372,7 +1429,7 @@
         addChatBtn.className = 'project-add-btn';
         addChatBtn.textContent = '＋';
         addChatBtn.title = `在 ${proj.name} 新建对话`;
-        addChatBtn.disabled = !isOnline || agy.status === 'busy';
+        addChatBtn.disabled = !gatewayOnline || !isOnline || agy.status === 'busy';
         addChatBtn.onclick = async () => {
           try {
             await api('/api/session/new', { cwd: proj.cwd });
@@ -1396,6 +1453,7 @@
             const btn = document.createElement('button');
             btn.className = `session-item ${s.sessionId === agy.sessionId ? 'active' : ''}`;
             btn.textContent = s.title || s.sessionId;
+            btn.disabled = !gatewayOnline || !isOnline || agy.status === 'busy';
             btn.onclick = async () => {
               try {
                 await api('/api/session/load', { sessionId: s.sessionId, cwd: s.cwd, title: s.title });
@@ -1573,9 +1631,11 @@
             copyBtn.innerHTML = COPY_ICON_SVG;
             copyBtn.classList.remove('copied');
           }, 1200);
-        } catch {}
+        } catch { showError('复制失败'); }
       };
       const timeSpan = document.createElement('span');
+      refs.timeSpan = timeSpan;
+      refs.createdAt = m.createdAt;
       timeSpan.textContent = formatTime(m.createdAt);
       if (m.role === 'user') {
         meta.appendChild(timeSpan);
@@ -1612,12 +1672,18 @@
         }
       }
 
-      for (const b of blocks) {
+      for (const [index, b] of blocks.entries()) {
         let bRef = refs.blockMap.get(b.id);
-        if (!bRef) {
+        if (!bRef || bRef.type !== b.type) {
+          bRef?.el.remove();
           bRef = createBlockDom(b);
           refs.blockMap.set(b.id, bRef);
           refs.blocksWrap.appendChild(bRef.el);
+          changed = true;
+        }
+        const at = refs.blocksWrap.children[index];
+        if (at !== bRef.el) {
+          refs.blocksWrap.insertBefore(bRef.el, at || null);
           changed = true;
         }
         if (updateBlockDom(bRef, b, Boolean(m.streaming))) {
@@ -1625,10 +1691,13 @@
         }
       }
 
+      const terminal = JSON.stringify([m.streaming, m.error, m.truncated]);
+      if (terminal !== refs.lastSig) changed = true;
+      refs.lastSig = terminal;
       refs.placeholder.style.display = blocks.length === 0 && m.streaming ? '' : 'none';
-      if (m.error) {
+      if (m.error || m.truncated) {
         refs.errEl.style.display = '';
-        refs.errEl.textContent = '错误: ' + m.error;
+        refs.errEl.textContent = m.error ? '错误: ' + m.error : '内容过长，预览已截断';
       } else {
         refs.errEl.style.display = 'none';
       }
@@ -1677,12 +1746,17 @@
       }
 
       let changed = false;
-      for (const m of list) {
+      for (const [index, m] of list.entries()) {
         let refs = msgDomMap.get(m.id);
         if (!refs) {
           refs = createMessageDom(m);
           msgDomMap.set(m.id, refs);
           els.messages.appendChild(refs.wrap);
+          changed = true;
+        }
+        const at = els.messages.children[index];
+        if (at !== refs.wrap) {
+          els.messages.insertBefore(refs.wrap, at || null);
           changed = true;
         }
         if (updateMessageDom(refs, m)) {
@@ -1704,7 +1778,7 @@
       for (const p of perms || []) {
         const card = document.createElement('div');
         card.className = 'perm-card';
-        const rawHtml = p.rawInput ? `<div class="perm-raw">${escapeHtml(JSON.stringify(p.rawInput, null, 2))}</div>` : '';
+        const rawHtml = p.rawInput ? `<div class="perm-raw">${escapeHtml(typeof p.rawInput === 'string' ? p.rawInput : JSON.stringify(p.rawInput, null, 2))}</div>` : '';
         card.innerHTML = `<div class="perm-title">需要确认：${escapeHtml(p.title)}</div>${rawHtml}`;
         const actions = document.createElement('div');
         actions.className = 'perm-actions';
@@ -1753,7 +1827,7 @@
         showError(agy.error || '');
       }
 
-      els.modelTrigger.disabled = !gatewayOnline || !isOnline || !(agy.configOptions && agy.configOptions.length);
+      els.modelTrigger.disabled = !gatewayOnline || !isOnline || busy || !(agy.configOptions && agy.configOptions.length);
       if (isOnline && agy.configOptions && agy.configOptions.length) {
         els.modelLabel.textContent = getConfigValueLabel(agy.configOptions, 'model') || 'Antigravity';
         const thought = getConfigValueLabel(agy.configOptions, 'thought_level');
@@ -1789,22 +1863,24 @@
     }
 
     async function doSend() {
-      if (snapshot?.agy?.status === 'busy') {
-        api('/api/chat/cancel', {}).catch((e) => showError(e.message));
-        return;
-      }
-      const text = els.promptInput.value.trim();
+      if (submitting || !gatewayOnline || snapshot?.agy.status !== 'connected') return;
+      const draft = els.promptInput.value;
+      const text = draft.trim();
       if (!text) return;
-      els.promptInput.value = '';
-      els.promptInput.style.height = 'auto';
+      submitting = true;
       updateSendButton();
       try {
         await api('/api/chat/prompt', { text });
-        requestAnimationFrame(() => {
-          els.messages.scrollTop = els.messages.scrollHeight;
-        });
+        if (els.promptInput.value === draft) {
+          els.promptInput.value = '';
+          els.promptInput.style.height = 'auto';
+        }
+        requestAnimationFrame(() => { els.messages.scrollTop = els.messages.scrollHeight; });
       } catch (e) {
         showError(e.message);
+      } finally {
+        submitting = false;
+        updateSendButton();
       }
     }
 
@@ -1824,9 +1900,13 @@
       }
     };
 
-    els.sendBtn.onclick = doSend;
+    els.sendBtn.onclick = () => {
+      if (snapshot?.agy.status === 'busy') {
+        if (gatewayOnline) api('/api/chat/cancel', {}).catch(e => showError(e.message));
+      } else doSend();
+    };
     els.promptInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && snapshot?.agy.status !== 'busy') {
         e.preventDefault();
         if (!els.sendBtn.disabled) doSend();
       }
@@ -1853,6 +1933,8 @@
           els.authErr.style.display = 'block';
           return;
         }
+        authRequired = false;
+        els.tokenInput.value = '';
         els.authOverlay.classList.remove('show');
         checkOnlineAndSync(true);
       } catch (e) {
@@ -1862,81 +1944,141 @@
     };
 
     // 3. OnShow / Foreground online check + auto-reconnect
-    function openWs() {
-      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
-        return;
-      }
-      if (ws) {
-        try { ws.close(); } catch {}
-      }
+    let lastActivity = 0;
+    let retryRequested = false;
+    let authRequired = false;
+
+    function acceptSnapshot(next) {
+      if (!next || (snapshot && next.instanceId === snapshot.instanceId && next.revision <= snapshot.revision)) return;
+      snapshot = next;
+      render();
+    }
+
+    function retireSocket() {
+      const old = ws;
+      ws = null;
+      if (old) try { old.close(); } catch {}
+    }
+
+    function requirePairing() {
+      authRequired = true;
+      clearTimeout(reconnectTimer);
+      retireSocket();
+      snapshot = null;
+      msgDomMap.clear();
+      els.messages.replaceChildren();
+      delete els.messages.dataset.emptyKey;
+      els.permTray.replaceChildren();
+      els.projectTree.replaceChildren();
+      els.agentList.replaceChildren();
+      els.configSheetBody.replaceChildren();
+      lastSidebarKey = lastPermKey = lastConfigKey = '';
+      els.accountPopover.classList.remove('show');
+      closeDrawer();
+      closeSheet();
+      els.authOverlay.classList.add('show');
+    }
+
+    function retry(delay = 2000) {
+      clearTimeout(reconnectTimer);
+      if (!authRequired) reconnectTimer = setTimeout(() => checkOnlineAndSync(true), delay);
+    }
+
+    function openWs(force = false) {
+      if (!force && ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+      retireSocket();
       const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-      ws = new WebSocket(`${proto}//${location.host}/ws`);
-      ws.onopen = () => {
+      const socket = new WebSocket(proto + '//' + location.host + '/ws');
+      ws = socket;
+      lastActivity = Date.now();
+      socket.onopen = () => {
+        if (socket !== ws) return;
+        lastActivity = Date.now();
         gatewayOnline = true;
         if (snapshot) render();
       };
-      ws.onmessage = (ev) => {
+      socket.onmessage = ev => {
+        if (socket !== ws) return;
+        lastActivity = Date.now();
         try {
           const msg = JSON.parse(ev.data);
           if (msg.snapshot) {
             gatewayOnline = true;
-            snapshot = msg.snapshot;
-            render();
+            acceptSnapshot(msg.snapshot);
           }
         } catch {}
       };
-      ws.onclose = (ev) => {
-        if (ev.code === 4001) {
-          els.authOverlay.classList.add('show');
-          return;
-        }
+      socket.onclose = ev => {
+        if (socket !== ws) return;
         ws = null;
-        clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(() => checkOnlineAndSync(true), 2000);
+        gatewayOnline = false;
+        if (ev.code === 4001) return requirePairing();
+        if (snapshot) render();
+        retry();
       };
-      ws.onerror = () => {
-        try { ws?.close(); } catch {}
+      socket.onerror = () => {
+        if (socket === ws) {
+          try { socket.close(); } catch {}
+        }
       };
     }
 
     async function checkOnlineAndSync(forceReconnect = false) {
-      if (checkingOnline) return;
+      if (authRequired) return;
+      if (checkingOnline) {
+        retryRequested ||= forceReconnect;
+        return;
+      }
       checkingOnline = true;
+      clearTimeout(reconnectTimer);
+      const previous = snapshot;
       try {
         const res = await api('/api/state');
+        if (authRequired) return;
         gatewayOnline = true;
-        snapshot = res.snapshot;
-        render();
-        if (forceReconnect || !ws || ws.readyState !== WebSocket.OPEN) {
-          openWs();
+        if (snapshot === previous || snapshot?.instanceId === res.snapshot.instanceId) {
+          if (snapshot && snapshot.instanceId !== res.snapshot.instanceId) retireSocket();
+          acceptSnapshot(res.snapshot);
         }
+        openWs(forceReconnect || Date.now() - lastActivity > 40_000);
       } catch (err) {
-        if (err && err.message === '未认证') return;
+        if (authRequired) return;
         gatewayOnline = false;
-        if (snapshot) {
-          render();
-        } else {
+        if (snapshot) render();
+        else {
           els.tierBtn.textContent = '离线';
-          els.tierBtn.className = 'pro-pill offline';
           showError('无法连接到电脑端 Agy Desk 网关，正在重试...');
         }
-        clearTimeout(reconnectTimer);
-        reconnectTimer = setTimeout(() => checkOnlineAndSync(true), 2500);
+        retry(2500);
       } finally {
         checkingOnline = false;
+        if (retryRequested) {
+          retryRequested = false;
+          checkOnlineAndSync(true);
+        }
       }
     }
+
+    setInterval(() => {
+      if (document.visibilityState === 'visible' && ws && Date.now() - lastActivity > 40_000) {
+        retireSocket();
+        checkOnlineAndSync(true);
+      }
+    }, 10_000);
+    setInterval(() => {
+      for (const refs of msgDomMap.values()) refs.timeSpan.textContent = formatTime(refs.createdAt);
+    }, 30_000);
 
     // Trigger immediate online check whenever page returns to foreground (onshow)
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible') {
         syncViewport();
-        checkOnlineAndSync(false);
+        checkOnlineAndSync(true);
       }
     });
-    window.addEventListener('pageshow', () => {
+    window.addEventListener('pageshow', e => {
       syncViewport();
-      checkOnlineAndSync(false);
+      checkOnlineAndSync(e.persisted);
     });
     window.addEventListener('focus', () => {
       checkOnlineAndSync(false);

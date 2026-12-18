@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
+import { childEnvironment } from './discovery.mjs';
 import * as acp from '@agentclientprotocol/sdk';
 
 export function normalizeWinPath(raw) {
@@ -72,9 +73,251 @@ function folderLabel(p) {
   return base || n;
 }
 
-export class AgyAcpHub extends EventEmitter {
+const MAX_TEXT = 128_000;
+const conflict = message => Object.assign(new Error(message), { status: 409 });
+
+function normalizeOptions(options = []) {
+  return (options || []).filter(c => Array.isArray(c.options)).map(c => ({
+    ...c, options: c.options.flatMap(o => Array.isArray(o.options) ? o.options : [o])
+      .filter(o => typeof o.value === 'string'),
+  }));
+}
+
+class SessionBuffer extends EventEmitter {
+  constructor() {
+    super();
+    this.messages = [];
+    this.configOptions = [];
+    this.activeAssistantMsgId = null;
+    this.status = 'replaying';
+    this.sizes = new WeakMap();
+  }
+
+  emitChange() {} // Staged replay stays private.
+
+  truncated(msg) {
+    if (msg.truncated) return;
+    msg.truncated = true;
+    this.emitChange('update');
+  }
+
+  trimHistory() {
+    let bytes = 0;
+    for (let i = this.messages.length - 1; i >= 0; --i) {
+      const msg = this.messages[i];
+      let size = this.sizes.get(msg);
+      if (size === undefined) {
+        size = Buffer.byteLength(JSON.stringify(msg));
+        if (!msg.streaming && msg.role === 'assistant' && msg.id !== this.activeAssistantMsgId) this.sizes.set(msg, size);
+      }
+      bytes += size;
+      if (i < this.messages.length - 2 && (bytes > 2_000_000 || this.messages.length - i > 120)) {
+        this.messages.splice(0, i + 1);
+        break;
+      }
+    }
+  }
+
+  finalizeOpenThoughts(msg) {
+    if (!msg?.blocks) return;
+    const now = Date.now();
+    for (const b of msg.blocks) {
+      if (b.type === 'thought' && !b.finishedAt) {
+        b.finishedAt = now;
+      }
+    }
+  }
+
+  getActiveAssistantMessage() {
+    if (this.activeAssistantMsgId) {
+      const found = this.messages.find((m) => m.id === this.activeAssistantMsgId);
+      if (found) return found;
+    }
+    const msg = {
+      id: crypto.randomUUID(),
+      role: 'assistant',
+      text: '',
+      blocks: [],
+      streaming: this.status === 'busy',
+      stopReason: null,
+      createdAt: Date.now(),
+    };
+    this.messages.push(msg);
+    this.activeAssistantMsgId = msg.id;
+    return msg;
+  }
+
+  applyUpdate(update) {
+    if (!update) return;
+
+    const kind = update.sessionUpdate;
+
+    if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
+      this.configOptions = normalizeOptions(update.configOptions);
+      this.emitChange('config_changed');
+      return;
+    }
+
+    if (kind === 'current_mode_update' && update.currentModeId) {
+      const modeOpt = this.configOptions.find((c) => c.id === 'mode');
+      if (modeOpt) modeOpt.currentValue = update.currentModeId;
+      this.emitChange('config_changed');
+      return;
+    }
+
+    if (kind === 'session_info_update' && update.title) {
+      this.sessionTitle = update.title.slice(0, 256);
+      this.emitChange('session_info');
+      return;
+    }
+
+    if (kind === 'user_message_chunk') {
+      const text = update.content?.type === 'text' ? update.content.text : '';
+      if (text) {
+        const last = this.messages[this.messages.length - 1];
+        if (last && last.role === 'user' && last.replayed) {
+          last.text = (last.text + text).slice(0, MAX_TEXT);
+        } else {
+          this.messages.push({
+            id: crypto.randomUUID(),
+            role: 'user',
+            text: text.slice(0, MAX_TEXT),
+            blocks: [],
+            replayed: true,
+            createdAt: Date.now(),
+          });
+        }
+        this.activeAssistantMsgId = null;
+        this.trimHistory();
+        this.emitChange('update');
+      }
+      return;
+    }
+
+    if (kind === 'agent_message_chunk') {
+      const text = update.content?.type === 'text' ? update.content.text : '';
+      if (text) {
+        const msg = this.getActiveAssistantMessage();
+        this.finalizeOpenThoughts(msg);
+        if (msg.blocks.length >= 128 || msg.text.length >= MAX_TEXT) return this.truncated(msg);
+        const chunk = text.slice(0, MAX_TEXT - msg.text.length);
+        if (chunk.length !== text.length) this.truncated(msg);
+        msg.text += chunk;
+        const lastBlock = msg.blocks[msg.blocks.length - 1];
+        if (lastBlock && lastBlock.type === 'text') {
+          lastBlock.text += chunk;
+        } else {
+          msg.blocks.push({
+            id: crypto.randomUUID(),
+            type: 'text',
+            text: chunk,
+          });
+        }
+        this.emitChange('update');
+      }
+      return;
+    }
+
+    if (kind === 'agent_thought_chunk') {
+      const text = update.content?.type === 'text' ? update.content.text : '';
+      if (text) {
+        const msg = this.getActiveAssistantMessage();
+        const lastBlock = msg.blocks[msg.blocks.length - 1];
+        const remaining = 64000 - msg.blocks.reduce((sum, b) => sum + (b.type === 'thought' ? b.text.length : 0), 0);
+        if (remaining <= 0 || msg.blocks.length >= 128) return this.truncated(msg);
+        const thought = text.slice(0, remaining);
+        if (thought.length !== text.length) this.truncated(msg);
+        if (lastBlock && lastBlock.type === 'thought') {
+          lastBlock.text += thought;
+        } else {
+          msg.blocks.push({
+            id: crypto.randomUUID(),
+            type: 'thought',
+            text: thought,
+            startedAt: Date.now(),
+            finishedAt: null,
+          });
+        }
+        this.emitChange('update');
+      }
+      return;
+    }
+
+    if (kind === 'plan' && Array.isArray(update.entries)) {
+      const msg = this.getActiveAssistantMessage();
+      let planBlock = msg.blocks.find((b) => b.type === 'plan');
+      const entries = update.entries.slice(0, 100).map((e) => ({
+        content: (e.content || '').slice(0, 512),
+        status: e.status || 'pending',
+      }));
+      if (!planBlock) {
+        planBlock = { id: 'plan-' + msg.id, type: 'plan', entries };
+        msg.blocks.push(planBlock);
+      } else {
+        planBlock.entries = entries;
+      }
+      this.emitChange('update');
+      return;
+    }
+
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      const msg = this.getActiveAssistantMessage();
+      this.finalizeOpenThoughts(msg);
+      const toolId = update.toolCallId || crypto.randomUUID();
+      let block = msg.blocks.find((b) => b.type === 'tool' && b.id === toolId);
+      if (!block && msg.blocks.length >= 128) return this.truncated(msg);
+      if (!block) {
+        block = {
+          id: toolId,
+          type: 'tool',
+          title: (update.title || update.name || '工具调用').slice(0, 512),
+          name: update.name || '',
+          kind: update.kind || 'other',
+          status: update.status || 'pending',
+          locations: [],
+          inputPreview: '',
+          outputPreview: '',
+          startedAt: Date.now(),
+          finishedAt: null,
+        };
+        msg.blocks.push(block);
+      }
+      if (update.title) block.title = update.title.slice(0, 512);
+      if (update.name) block.name = update.name.slice(0, 256);
+      if (update.kind) block.kind = update.kind;
+      if (update.status) {
+        block.status = update.status;
+        if ((update.status === 'completed' || update.status === 'failed') && !block.finishedAt) {
+          block.finishedAt = Date.now();
+        }
+      }
+      if (Array.isArray(update.locations)) {
+        block.locations = update.locations.slice(0, 8)
+          .map((loc) => (loc?.path ? `${loc.path}${loc.line ? ':' + loc.line : ''}` : ''))
+          .filter(Boolean).map(loc => loc.slice(0, 512));
+      }
+      if (update.rawInput !== undefined && update.rawInput !== null) {
+        block.inputPreview = formatPreview(update.rawInput, 3000);
+      }
+      const contentPrev = extractToolContentPreview(update.content, 4000);
+      if (contentPrev) {
+        block.outputPreview = contentPrev;
+      } else if (update.rawOutput !== undefined && update.rawOutput !== null) {
+        block.outputPreview = formatPreview(update.rawOutput, 4000);
+      }
+      this.emitChange('update');
+    }
+  }
+}
+
+export class AgyAcpHub extends SessionBuffer {
   constructor({ defaultCwd, appDataDirName = 'agy-desk' }) {
     super();
+    this.generation = 0;
+    this.listSequence = 0;
+    this.transitioning = false;
+    this.replay = null;
+    this.turn = null;
     this.defaultCwd = normalizeWinPath(defaultCwd);
     this.appDataDirName = appDataDirName;
     this.geminiRoot = path.join(os.homedir(), '.gemini');
@@ -90,14 +333,10 @@ export class AgyAcpHub extends EventEmitter {
     this.tier = null;
     this.sessionId = null;
     this.sessionTitle = '新对话';
-    this.configOptions = [];
     this.sessions = [];
-    this.messages = [];
     this.pendingPermissions = new Map();
     this.child = null;
     this.connection = null;
-    this.activeAssistantMsgId = null;
-    this.stderrLines = [];
   }
 
   ensureIsolatedDataDir() {
@@ -144,14 +383,14 @@ export class AgyAcpHub extends EventEmitter {
     }
   }
 
-  addProject(cwd) {
+  addProject(cwd, notify = true) {
     const resolved = this.resolveWorkingDir(cwd);
     const key = pathKey(resolved);
     if (!this.pinnedProjects.some((p) => pathKey(p) === key)) {
       this.pinnedProjects.unshift(resolved);
       this.savePinnedProjects();
     }
-    this.emitChange('projects_changed');
+    if (notify) this.emitChange('projects_changed');
     return resolved;
   }
 
@@ -207,6 +446,14 @@ export class AgyAcpHub extends EventEmitter {
   }
 
   readAccountProfile() {
+    if (!this.accountExpiry || Date.now() >= this.accountExpiry) {
+      this.accountExpiry = Date.now() + 15_000;
+      this.account = this.loadAccountProfile();
+    }
+    return this.account;
+  }
+
+  loadAccountProfile() {
     try {
       const tokenPath = path.join(this.isolatedDataPath, 'antigravity-oauth-token');
       const fallbackPath = path.join(this.geminiRoot, 'antigravity-cli', 'antigravity-oauth-token');
@@ -255,8 +502,8 @@ export class AgyAcpHub extends EventEmitter {
     };
   }
 
-  emitChange(type = 'state', payload = null) {
-    this.emit('change', { type, payload, state: this.snapshot() });
+  emitChange(type = 'state') {
+    this.emit('change', { type });
   }
 
   resolveWorkingDir(requestedCwd) {
@@ -271,509 +518,326 @@ export class AgyAcpHub extends EventEmitter {
     return candidate;
   }
 
-  applySessionMeta(res) {
-    if (Array.isArray(res?.configOptions)) {
-      this.configOptions = res.configOptions;
-    }
-    if (res?._meta?.antigravity?.tier) {
-      this.tier = res._meta.antigravity.tier;
+  async transition(operation) {
+    if (this.transitioning) throw conflict('会话正在切换，请稍后再试');
+    this.transitioning = true;
+    try { return await operation(); }
+    finally { this.transitioning = false; }
+  }
+
+  requireSession() {
+    if (!this.connection || !this.sessionId || this.status !== 'connected' || this.turn) {
+      throw conflict('请先连接并等待当前操作结束');
     }
   }
 
-  async connect(agyPath, cwd) {
-    if (!agyPath) {
-      throw new Error('未在本机找到 agy.exe，请先安装并登录 Antigravity CLI');
-    }
-    if (this.status === 'connecting' || this.status === 'connected' || this.status === 'busy') {
-      return this.snapshot();
-    }
-
-    this.ensureIsolatedDataDir();
-    this.cwd = this.resolveWorkingDir(cwd);
-    this.addProject(this.cwd);
-    this.status = 'connecting';
-    this.error = null;
-    this.stderrLines = [];
-    this.emitChange('state');
-
+  async request(method, params, timeout = 30_000) {
+    const conn = this.connection;
+    const generation = this.generation;
+    const controller = new AbortController();
+    let timer;
     try {
-      const child = spawn(agyPath, ['acp', '--app-data-dir', this.appDataDirName], {
-        cwd: this.cwd,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-      this.child = child;
-
-      child.stderr.on('data', (buf) => {
-        const line = buf.toString('utf8').trim();
-        if (line) {
-          this.stderrLines.push(line);
-          if (this.stderrLines.length > 30) this.stderrLines.shift();
-        }
-      });
-
-      child.on('exit', (code, signal) => {
-        if (this.child === child) {
-          this.cleanupRuntime(code ? `agy 进程已退出 (code=${code}, signal=${signal || 'none'})` : null);
-        }
-      });
-
-      child.on('error', (err) => {
-        if (this.child === child) {
-          this.cleanupRuntime(`启动 agy 失败: ${err.message}`);
-        }
-      });
-
-      const stream = acp.ndJsonStream(
-        Writable.toWeb(child.stdin),
-        Readable.toWeb(child.stdout),
-      );
-
-      const app = acp
-        .client({ name: 'agy-desk', version: '0.3.0' })
-        .onNotification(acp.methods.client.session.update, async (ctx) => {
-          this.handleSessionUpdate(ctx.params);
-        })
-        .onRequest(acp.methods.client.session.requestPermission, async (ctx) => {
-          return this.handlePermissionRequest(ctx.params);
-        });
-
-      const conn = app.connect(stream);
-      this.connection = conn;
-
-      const initRes = await conn.agent.request(acp.methods.agent.initialize, {
-        protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: {},
-      });
-
-      this.agentInfo = initRes.agentInfo || { name: 'Antigravity', version: '' };
-      this.capabilities = initRes.agentCapabilities || {};
-
-      const sessionRes = await conn.agent.request(acp.methods.agent.session.new, {
-        cwd: this.cwd,
-        mcpServers: [],
-      });
-
-      this.sessionId = sessionRes.sessionId;
-      this.sessionTitle = '新对话';
-      this.applySessionMeta(sessionRes);
-      this.status = 'connected';
-      this.error = null;
-
-      await this.refreshSessionsSafe();
-      this.emitChange('connected');
-      return this.snapshot();
-    } catch (err) {
-      const detail = this.stderrLines.length ? ` (${this.stderrLines.slice(-2).join(' | ')})` : '';
-      this.cleanupRuntime(`连接 agy acp 失败: ${err.message}${detail}`);
-      throw new Error(this.error);
+      const result = await Promise.race([
+        conn.agent.request(method, params, { cancellationSignal: controller.signal, stopWaitingOnCancel: true }),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(Object.assign(new Error('ACP 请求超时'), { code: 'ACP_TIMEOUT', status: 504 }));
+            controller.abort();
+          }, timeout);
+        }),
+      ]);
+      if (generation !== this.generation || conn !== this.connection) throw conflict('连接已失效');
+      return result;
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  connect(agyPath, cwd) {
+    return this.transition(async () => {
+      if (this.connection || this.child) throw conflict('已有连接');
+      if (!agyPath) throw new Error('未在本机找到 agy.exe，请先安装并登录 Antigravity CLI');
+      const target = this.resolveWorkingDir(cwd);
+      this.ensureIsolatedDataDir();
+      const generation = ++this.generation;
+      this.status = 'connecting';
+      this.error = null;
+      this.emitChange();
+      try {
+        const child = spawn(agyPath, ['acp', '--app-data-dir', this.appDataDirName], {
+          cwd: target, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: childEnvironment(),
+        });
+        this.child = child;
+        const fail = msg => {
+          if (generation === this.generation) this.cleanupRuntime(msg);
+        };
+        // Drain stderr without forwarding CLI diagnostics or credentials to remote clients.
+        child.stderr.resume();
+        for (const stream of [child, child.stdin, child.stdout, child.stderr]) {
+          stream.on('error', err => fail('agy 连接错误: ' + err.message));
+        }
+        child.on('exit', code => fail('agy 进程已退出 (code=' + code + ')'));
+        const stream = acp.ndJsonStream(Writable.toWeb(child.stdin), Readable.toWeb(child.stdout));
+        const conn = acp.client({ name: 'agy-desk', version: '0.3.0' })
+          .onNotification(acp.methods.client.session.update, ctx => this.handleSessionUpdate(ctx.params, generation))
+          .onRequest(acp.methods.client.session.requestPermission,
+            ctx => this.handlePermissionRequest(ctx.params, generation, ctx.signal))
+          .connect(stream);
+        this.connection = conn;
+        conn.closed.then(() => fail('ACP 连接已关闭'));
+        const init = await this.request(acp.methods.agent.initialize, {
+          protocolVersion: acp.PROTOCOL_VERSION, clientCapabilities: {},
+        });
+        const res = await this.request(acp.methods.agent.session.new, { cwd: target, mcpServers: [] });
+        this.agentInfo = init.agentInfo || { name: 'Antigravity' };
+        this.capabilities = init.agentCapabilities || {};
+        this.commitSession(target, res.sessionId, '新对话', res);
+        return this.snapshot();
+      } catch (err) {
+        if (generation === this.generation) this.cleanupRuntime('连接 agy acp 失败: ' + err.message);
+        throw err;
+      }
+    });
   }
 
   async refreshSessionsSafe() {
-    if (!this.connection) return;
+    if (!this.connection || !this.sessionId) return;
+    const cwd = this.cwd;
+    const session = this.sessionId;
+    const seq = ++this.listSequence;
     try {
-      const res = await this.connection.agent.request(acp.methods.agent.session.list, {
-        cwd: this.cwd,
-      });
-      if (Array.isArray(res?.sessions)) {
-        const normalized = res.sessions.map((s) => ({
-          sessionId: s.sessionId,
-          title: s.title || s.sessionId.slice(0, 8),
-          cwd: normalizeWinPath(s.cwd || this.cwd),
-          updatedAt: s.updatedAt || '',
-        }));
-        normalized.sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
-        this.sessions = normalized.slice(0, 60);
-      }
+      const sessions = [];
+      let cursor, page = 0;
+      const seen = new Set();
+      do {
+        const res = await this.request(acp.methods.agent.session.list, { cwd, ...(cursor ? { cursor } : {}) }, 5000);
+        if (seq !== this.listSequence || session !== this.sessionId || !Array.isArray(res?.sessions)) return;
+        for (const s of res.sessions) {
+          if (sessions.length >= 500 || seen.size >= 2000) break;
+          if (typeof s.sessionId !== 'string' || seen.has(s.sessionId)) continue;
+          seen.add(s.sessionId);
+          if (pathKey(s.cwd || cwd) !== pathKey(cwd)) continue;
+          sessions.push({ sessionId: s.sessionId, title: (s.title || s.sessionId.slice(0, 8)).slice(0, 256),
+            cwd, updatedAt: s.updatedAt || '' });
+        }
+        if (!res.nextCursor || cursor === res.nextCursor || !res.sessions.length) break;
+        cursor = res.nextCursor;
+      } while (sessions.length < 500 && seen.size < 2000 && ++page < 20);
+      sessions.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      this.sessions = [...this.sessions.filter(s => pathKey(s.cwd) !== pathKey(cwd)), ...sessions.slice(0, 500)];
+      this.emitChange('sessions');
     } catch {
-      // Optional capability
+      // Session listing is optional and must never hold up a completed prompt.
     }
   }
 
-  async setConfigOption(configId, value) {
-    if (!this.connection || !this.sessionId) {
-      throw new Error('请先连接 Antigravity (agy)');
-    }
-    const res = await this.connection.agent.request(acp.methods.agent.session.setConfigOption, {
-      sessionId: this.sessionId,
-      configId,
-      value,
+  setConfigOption(configId, value) {
+    return this.transition(async () => {
+      this.requireSession();
+      const opt = this.configOptions.find(c => c.id === configId);
+      if (!opt?.options.some(o => o.value === value)) throw new Error('无效的配置选项');
+      const res = await this.request(acp.methods.agent.session.setConfigOption, {
+        sessionId: this.sessionId, configId, value,
+      });
+      if (Array.isArray(res?.configOptions)) this.configOptions = normalizeOptions(res.configOptions);
+      else opt.currentValue = value;
+      this.emitChange('config_changed');
+      return this.snapshot();
     });
-    if (Array.isArray(res?.configOptions)) {
-      this.configOptions = res.configOptions;
-    } else {
-      const opt = this.configOptions.find((c) => c.id === configId);
-      if (opt) opt.currentValue = value;
-    }
-    this.emitChange('config_changed');
-    return this.snapshot();
   }
 
-  async newSession(cwd) {
-    if (!this.connection) throw new Error('请先连接 Antigravity (agy)');
-    if (this.status === 'busy') throw new Error('当前对话正在生成中，请先停止或等待完成');
-
-    this.cwd = this.resolveWorkingDir(cwd);
-    this.addProject(this.cwd);
-    const res = await this.connection.agent.request(acp.methods.agent.session.new, {
-      cwd: this.cwd,
-      mcpServers: [],
-    });
-    this.sessionId = res.sessionId;
-    this.sessionTitle = '新对话';
-    this.applySessionMeta(res);
-    this.messages = [];
+  commitSession(cwd, id, title, res, stage = {}) {
+    this.addProject(cwd, false);
+    this.cwd = cwd;
+    this.sessionId = id;
+    this.sessionTitle = stage.sessionTitle || title;
+    this.messages = stage.messages || [];
     this.activeAssistantMsgId = null;
-    await this.refreshSessionsSafe();
+    this.trimHistory();
+    this.configOptions = normalizeOptions(res.configOptions ?? stage.configOptions);
+    this.tier = res._meta?.antigravity?.tier ?? this.tier;
+    this.status = 'connected';
+    this.error = null;
     this.emitChange('session_changed');
-    return this.snapshot();
+    void this.refreshSessionsSafe();
   }
 
-  async loadSession(sessionId, cwd, title) {
-    if (!this.connection) throw new Error('请先连接 Antigravity (agy)');
-    if (this.status === 'busy') throw new Error('当前对话正在生成中，请先停止或等待完成');
-
-    const targetCwd = this.resolveWorkingDir(cwd);
-    this.messages = [];
-    this.activeAssistantMsgId = null;
-    const res = await this.connection.agent.request(acp.methods.agent.session.load, {
-      sessionId,
-      cwd: targetCwd,
-      mcpServers: [],
+  newSession(cwd) {
+    return this.transition(async () => {
+      this.requireSession();
+      const target = this.resolveWorkingDir(cwd);
+      const res = await this.request(acp.methods.agent.session.new, { cwd: target, mcpServers: [] });
+      this.commitSession(target, res.sessionId, '新对话', res);
+      return this.snapshot();
     });
-    this.sessionId = sessionId;
-    this.cwd = targetCwd;
-    const matched = this.sessions.find((s) => s.sessionId === sessionId);
-    this.sessionTitle = title || matched?.title || sessionId.slice(0, 12);
-    this.applySessionMeta(res);
-    this.emitChange('session_changed');
-    return this.snapshot();
   }
 
-  async sendPrompt(text) {
-    const clean = String(text || '').trim();
-    if (!clean) throw new Error('请输入内容');
-    if (!this.connection || !this.sessionId) {
-      throw new Error('请先点击连接 Antigravity (agy)');
-    }
-    if (this.status === 'busy') {
-      throw new Error('上一轮还在执行中，可以先点停止再发新消息');
-    }
+  loadSession(sessionId, cwd, title) {
+    return this.transition(async () => {
+      this.requireSession();
+      if (typeof sessionId !== 'string' || !sessionId) throw new Error('无效的会话 ID');
+      const target = this.resolveWorkingDir(cwd);
+      const matched = this.sessions.find(s => s.sessionId === sessionId);
+      // Replay notifications arrive before session/load resolves. Only publish on success.
+      const stage = new SessionBuffer();
+      this.replay = { sessionId, stage };
+      try {
+        const res = await this.request(acp.methods.agent.session.load, { sessionId, cwd: target, mcpServers: [] });
+        this.commitSession(target, sessionId, typeof title === 'string' && title || matched?.title || sessionId.slice(0, 12), res, stage);
+        return this.snapshot();
+      } finally {
+        this.replay = null;
+      }
+    });
+  }
 
-    if (this.messages.length === 0 && this.sessionTitle === '新对话') {
-      this.sessionTitle = clean.slice(0, 24);
-    }
-
-    const userMsg = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      text: clean,
-      blocks: [],
-      createdAt: Date.now(),
-    };
-    const assistantMsg = {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      text: '',
-      blocks: [],
-      streaming: true,
-      stopReason: null,
-      createdAt: Date.now(),
-    };
-
-    this.messages.push(userMsg, assistantMsg);
-    this.activeAssistantMsgId = assistantMsg.id;
+  // Deliberately synchronous until the turn has been reserved and published.
+  sendPrompt(text) {
+    const clean = typeof text === 'string' ? text.trim() : '';
+    if (!clean) throw Object.assign(new Error('请输入内容'), { status: 400 });
+    if (clean.length > MAX_TEXT) throw Object.assign(new Error('消息过长'), { status: 413 });
+    if (this.transitioning) throw conflict('正在切换会话');
+    this.requireSession();
+    if (!this.messages.length && this.sessionTitle === '新对话') this.sessionTitle = clean.slice(0, 24);
+    const assistant = { id: crypto.randomUUID(), role: 'assistant', text: '', blocks: [],
+      streaming: true, stopReason: null, createdAt: Date.now() };
+    this.messages.push({ id: crypto.randomUUID(), role: 'user', text: clean, blocks: [], createdAt: Date.now() }, assistant);
+    this.trimHistory();
+    this.activeAssistantMsgId = assistant.id;
+    this.turn = { assistant, sessionId: this.sessionId, cancelling: false };
     this.status = 'busy';
     this.error = null;
     this.emitChange('prompt_started');
+    return this.runTurn(this.turn, clean);
+  }
 
+  async runTurn(turn, text) {
+    const msg = turn.assistant;
     try {
-      const res = await this.connection.agent.request(acp.methods.agent.session.prompt, {
-        sessionId: this.sessionId,
-        prompt: [{ type: 'text', text: clean }],
-      });
-
-      this.finalizeOpenThoughts(assistantMsg);
-      assistantMsg.streaming = false;
-      assistantMsg.stopReason = res?.stopReason || 'end_turn';
-      this.activeAssistantMsgId = null;
-      if (this.status === 'busy') this.status = 'connected';
-      await this.refreshSessionsSafe();
-      this.emitChange('prompt_finished');
-      return { ok: true, stopReason: assistantMsg.stopReason };
+      const res = await this.request(acp.methods.agent.session.prompt, {
+        sessionId: turn.sessionId, prompt: [{ type: 'text', text }],
+      }, 30 * 60_000);
+      if (turn !== this.turn) return;
+      msg.stopReason = res?.stopReason || 'end_turn';
     } catch (err) {
-      this.finalizeOpenThoughts(assistantMsg);
-      assistantMsg.streaming = false;
-      assistantMsg.error = err.message;
-      this.activeAssistantMsgId = null;
-      if (this.status === 'busy') this.status = 'connected';
-      this.emitChange('prompt_error');
-      throw err;
-    }
-  }
-
-  async cancelTurn() {
-    if (!this.connection || !this.sessionId) return;
-    try {
-      await this.connection.agent.notify(acp.methods.agent.session.cancel, {
-        sessionId: this.sessionId,
-      });
-    } catch {
-      // ignore
-    }
-    for (const perm of this.pendingPermissions.values()) {
-      perm.resolve({ outcome: { outcome: 'cancelled' } });
-    }
-    this.pendingPermissions.clear();
-    this.emitChange('cancelled');
-  }
-
-  finalizeOpenThoughts(msg) {
-    if (!msg?.blocks) return;
-    const now = Date.now();
-    for (const b of msg.blocks) {
-      if (b.type === 'thought' && !b.finishedAt) {
-        b.finishedAt = now;
-      }
-    }
-  }
-
-  getActiveAssistantMessage() {
-    if (this.activeAssistantMsgId) {
-      const found = this.messages.find((m) => m.id === this.activeAssistantMsgId);
-      if (found) return found;
-    }
-    const msg = {
-      id: crypto.randomUUID(),
-      role: 'assistant',
-      text: '',
-      blocks: [],
-      streaming: this.status === 'busy',
-      stopReason: null,
-      createdAt: Date.now(),
-    };
-    this.messages.push(msg);
-    this.activeAssistantMsgId = msg.id;
-    return msg;
-  }
-
-  handleSessionUpdate(params) {
-    const update = params?.update;
-    if (!update) return;
-
-    const kind = update.sessionUpdate;
-
-    if (kind === 'config_option_update' && Array.isArray(update.configOptions)) {
-      this.configOptions = update.configOptions;
-      this.emitChange('config_changed');
-      return;
-    }
-
-    if (kind === 'current_mode_update' && update.currentModeId) {
-      const modeOpt = this.configOptions.find((c) => c.id === 'mode');
-      if (modeOpt) modeOpt.currentValue = update.currentModeId;
-      this.emitChange('config_changed');
-      return;
-    }
-
-    if (kind === 'session_info_update' && update.title) {
-      this.sessionTitle = update.title;
-      this.emitChange('session_info');
-      return;
-    }
-
-    if (kind === 'user_message_chunk') {
-      const text = update.content?.type === 'text' ? update.content.text : '';
-      if (text) {
-        const last = this.messages[this.messages.length - 1];
-        if (last && last.role === 'user' && last.replayed) {
-          last.text += text;
-        } else {
-          this.messages.push({
-            id: crypto.randomUUID(),
-            role: 'user',
-            text,
-            blocks: [],
-            replayed: true,
-            createdAt: Date.now(),
-          });
-        }
-        this.activeAssistantMsgId = null;
-        this.emitChange('update');
-      }
-      return;
-    }
-
-    if (kind === 'agent_message_chunk') {
-      const text = update.content?.type === 'text' ? update.content.text : '';
-      if (text) {
-        const msg = this.getActiveAssistantMessage();
+      if (turn !== this.turn) return;
+      msg.error = err.message;
+      if (err.code === 'ACP_TIMEOUT') this.cleanupRuntime('生成超时，请重新连接');
+    } finally {
+      if (turn === this.turn) {
+        clearTimeout(turn.timer);
+        this.clearPermissions();
         this.finalizeOpenThoughts(msg);
-        msg.text += text;
-        const lastBlock = msg.blocks[msg.blocks.length - 1];
-        if (lastBlock && lastBlock.type === 'text') {
-          lastBlock.text += text;
-        } else {
-          msg.blocks.push({
-            id: crypto.randomUUID(),
-            type: 'text',
-            text,
-          });
-        }
-        this.emitChange('update');
+        msg.streaming = false;
+        this.activeAssistantMsgId = null;
+        this.turn = null;
+        this.status = 'connected';
+        this.trimHistory();
+        this.emitChange(msg.error ? 'prompt_error' : 'prompt_finished');
+        void this.refreshSessionsSafe();
       }
-      return;
-    }
-
-    if (kind === 'agent_thought_chunk') {
-      const text = update.content?.type === 'text' ? update.content.text : '';
-      if (text) {
-        const msg = this.getActiveAssistantMessage();
-        const lastBlock = msg.blocks[msg.blocks.length - 1];
-        if (lastBlock && lastBlock.type === 'thought') {
-          lastBlock.text += text;
-        } else {
-          msg.blocks.push({
-            id: crypto.randomUUID(),
-            type: 'thought',
-            text,
-            startedAt: Date.now(),
-            finishedAt: null,
-          });
-        }
-        this.emitChange('update');
-      }
-      return;
-    }
-
-    if (kind === 'plan' && Array.isArray(update.entries)) {
-      const msg = this.getActiveAssistantMessage();
-      let planBlock = msg.blocks.find((b) => b.type === 'plan');
-      const entries = update.entries.map((e) => ({
-        content: e.content || '',
-        status: e.status || 'pending',
-      }));
-      if (!planBlock) {
-        planBlock = { id: 'plan-' + msg.id, type: 'plan', entries };
-        msg.blocks.push(planBlock);
-      } else {
-        planBlock.entries = entries;
-      }
-      this.emitChange('update');
-      return;
-    }
-
-    if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const msg = this.getActiveAssistantMessage();
-      this.finalizeOpenThoughts(msg);
-      const toolId = update.toolCallId || crypto.randomUUID();
-      let block = msg.blocks.find((b) => b.type === 'tool' && b.id === toolId);
-      if (!block) {
-        block = {
-          id: toolId,
-          type: 'tool',
-          title: update.title || update.name || '工具调用',
-          name: update.name || '',
-          kind: update.kind || 'other',
-          status: update.status || 'pending',
-          locations: [],
-          inputPreview: '',
-          outputPreview: '',
-          startedAt: Date.now(),
-          finishedAt: null,
-        };
-        msg.blocks.push(block);
-      }
-      if (update.title) block.title = update.title;
-      if (update.name) block.name = update.name;
-      if (update.kind) block.kind = update.kind;
-      if (update.status) {
-        block.status = update.status;
-        if ((update.status === 'completed' || update.status === 'failed') && !block.finishedAt) {
-          block.finishedAt = Date.now();
-        }
-      }
-      if (Array.isArray(update.locations)) {
-        block.locations = update.locations
-          .map((loc) => (loc?.path ? `${loc.path}${loc.line ? ':' + loc.line : ''}` : ''))
-          .filter(Boolean);
-      }
-      if (update.rawInput !== undefined && update.rawInput !== null) {
-        block.inputPreview = formatPreview(update.rawInput, 3000);
-      }
-      const contentPrev = extractToolContentPreview(update.content, 4000);
-      if (contentPrev) {
-        block.outputPreview = contentPrev;
-      } else if (update.rawOutput !== undefined && update.rawOutput !== null) {
-        block.outputPreview = formatPreview(update.rawOutput, 4000);
-      }
-      this.emitChange('update');
     }
   }
 
-  handlePermissionRequest(params) {
-    return new Promise((resolve) => {
+  cancelTurn() {
+    const turn = this.turn;
+    if (!turn || turn.cancelling) return;
+    turn.cancelling = true;
+    this.clearPermissions();
+    this.emitChange('cancelling');
+    const recover = () => {
+      if (this.turn === turn) this.cleanupRuntime('停止失败或超时，已断开，请重新连接');
+    };
+    turn.timer = setTimeout(recover, 8000);
+    try {
+      Promise.resolve(this.connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: turn.sessionId })).catch(recover);
+    } catch { recover(); }
+  }
+
+  handleSessionUpdate(params, generation) {
+    if (generation !== this.generation || !this.connection || !params?.sessionId) return;
+    if (this.replay) {
+      if (params.sessionId === this.replay.sessionId) this.replay.stage.applyUpdate(params.update);
+      return;
+    }
+    if (params.sessionId !== this.sessionId) return;
+    const kind = params.update?.sessionUpdate;
+    if (kind === 'user_message_chunk') return;
+    if (!this.turn && !['config_option_update', 'current_mode_update', 'session_info_update'].includes(kind)) return;
+    this.applyUpdate(params.update);
+  }
+
+  handlePermissionRequest(params, generation, signal) {
+    const cancelled = { outcome: { outcome: 'cancelled' } };
+    if (generation !== this.generation || !this.turn || this.turn.cancelling || signal?.aborted ||
+        params?.sessionId !== this.sessionId || this.pendingPermissions.size >= 16) return cancelled;
+    return new Promise(resolve => {
       const id = crypto.randomUUID();
-      const tc = params?.toolCall || {};
+      const tc = params.toolCall || {};
+      const cancel = () => this.resolvePermission(id, null);
+      const timer = setTimeout(cancel, 5 * 60_000);
       const entry = {
-        id,
-        sessionId: params?.sessionId || this.sessionId,
-        title: tc.title || '需要确认操作权限',
-        kind: tc.kind || 'other',
-        rawInput: tc.rawInput || null,
-        options: Array.isArray(params?.options)
-          ? params.options.map((o) => ({
-              optionId: o.optionId,
-              name: o.name,
-              kind: o.kind,
-            }))
-          : [],
+        id, sessionId: this.sessionId, title: tc.title || '需要确认操作权限', kind: tc.kind || 'other',
+        rawInput: tc.rawInput == null ? null : formatPreview(tc.rawInput, 8000),
+        options: (params.options || []).map(({ optionId, name, kind }) => ({ optionId, name, kind })),
         createdAt: Date.now(),
-        resolve,
+        resolve: outcome => {
+          clearTimeout(timer);
+          signal?.removeEventListener('abort', cancel);
+          resolve(outcome);
+        },
       };
       this.pendingPermissions.set(id, entry);
+      signal?.addEventListener('abort', cancel, { once: true });
       this.emitChange('permission_requested');
     });
   }
 
-  resolvePermission(permId, optionId) {
-    const entry = this.pendingPermissions.get(permId);
+  clearPermissions() {
+    for (const entry of this.pendingPermissions.values()) entry.resolve({ outcome: { outcome: 'cancelled' } });
+    this.pendingPermissions.clear();
+  }
+
+  resolvePermission(id, optionId) {
+    const entry = this.pendingPermissions.get(id);
     if (!entry) return false;
-    this.pendingPermissions.delete(permId);
-    if (optionId) {
-      entry.resolve({ outcome: { outcome: 'selected', optionId } });
-    } else {
-      entry.resolve({ outcome: { outcome: 'cancelled' } });
+    if (optionId !== null && !entry.options.some(o => o.optionId === optionId)) {
+      throw Object.assign(new Error('无效的审批选项'), { status: 400 });
     }
+    this.pendingPermissions.delete(id);
+    entry.resolve({ outcome: optionId === null ? { outcome: 'cancelled' } : { outcome: 'selected', optionId } });
     this.emitChange('permission_resolved');
     return true;
   }
 
-  async disconnect() {
-    this.cleanupRuntime(null);
-    return this.snapshot();
+  disconnect() {
+    return this.transition(() => {
+      this.cleanupRuntime(null);
+      return this.snapshot();
+    });
   }
 
   cleanupRuntime(errorMessage) {
-    for (const perm of this.pendingPermissions.values()) {
-      perm.resolve({ outcome: { outcome: 'cancelled' } });
-    }
-    this.pendingPermissions.clear();
-
-    if (this.connection) {
-      try { this.connection.close(); } catch {}
-      this.connection = null;
-    }
-    if (this.child) {
-      try { this.child.kill(); } catch {}
-      this.child = null;
-    }
-
+    ++this.generation;
+    ++this.listSequence;
+    clearTimeout(this.turn?.timer);
+    this.turn = null;
+    this.replay = null;
+    this.clearPermissions();
+    const { connection, child } = this;
+    this.connection = null;
+    this.child = null;
+    try { connection?.close(); } catch {}
+    try { child?.kill(); } catch {}
     this.sessionId = null;
     this.sessionTitle = '新对话';
+    this.sessions = [];
+    this.messages = [];
     this.configOptions = [];
     this.activeAssistantMsgId = null;
+    this.agentInfo = null;
+    this.capabilities = null;
+    this.tier = null;
     this.status = errorMessage ? 'error' : 'disconnected';
     this.error = errorMessage;
     this.emitChange('disconnected');
