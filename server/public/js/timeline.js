@@ -216,7 +216,10 @@ function createMessageDom(m, copyMessage) {
   };
 
   if (m.role === 'user') {
-    refs.textNode = bubble;
+    refs.textNode = document.createElement('div');
+    refs.attachments = document.createElement('div');
+    refs.attachments.className = 'message-attachments';
+    bubble.append(refs.attachments, refs.textNode);
   } else {
     const blocksWrap = document.createElement('div');
     blocksWrap.className = 'msg-blocks';
@@ -247,6 +250,7 @@ function createMessageDom(m, copyMessage) {
   copyBtn.setAttribute('aria-label', '复制');
   copyBtn.innerHTML = COPY_ICON_SVG;
   copyBtn.onclick = () => copyMessage(copyBtn, refs.latestText);
+  refs.copyBtn = copyBtn;
   const timeSpan = document.createElement('span');
   refs.timeSpan = timeSpan;
   refs.createdAt = m.createdAt;
@@ -264,8 +268,17 @@ function createMessageDom(m, copyMessage) {
 
 function updateMessageDom(refs, m) {
   if (m.role === 'user') {
-    if (refs.lastSig === m.text) return false;
-    refs.lastSig = m.text;
+    const sig = JSON.stringify(m.attachments || []);
+    if (refs.lastSig === sig && refs.latestText === m.text) return false;
+    refs.lastSig = sig;
+    refs.attachments.replaceChildren();
+    for (const attachment of m.attachments || []) {
+      const chip = document.createElement('span');
+      chip.textContent = attachment.name;
+      chip.title = attachment.name;
+      refs.attachments.appendChild(chip);
+    }
+    refs.copyBtn.hidden = !m.text;
     refs.latestText = m.text || '';
     refs.textNode.textContent = m.text || '';
     return true;

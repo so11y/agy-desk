@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
 import { discoverAgents } from './discovery.mjs';
 import { AgyAcpHub } from './acp-hub.mjs';
+import { AttachmentStore } from './attachments.mjs';
 import { TunnelManager } from './tunnel.mjs';
 
 const scriptPath = fileURLToPath(import.meta.url);
@@ -30,7 +31,8 @@ const runtimeFile = process.env.AGY_DESK_RUNTIME_FILE || path.resolve(path.dirna
 if (!adminToken || !/^[a-f0-9]{64}$/i.test(adminToken) || !Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
   throw new Error('请通过 start.cmd 启动网关，检查管理员凭据和端口');
 }
-const hub = new AgyAcpHub({ defaultCwd: process.env.AGY_DESK_CWD || os.homedir() });
+const attachments = new AttachmentStore();
+const hub = new AgyAcpHub({ defaultCwd: process.env.AGY_DESK_CWD || os.homedir(), attachments });
 const tunnel = new TunnelManager({ port: PORT });
 void tunnel.checkDevtunnelAuth(discoverAgents(true).tunnelTools.devtunnel);
 const instanceId = crypto.randomUUID();
@@ -162,6 +164,7 @@ hub.on('change', ({ type }) => {
 });
 tunnel.on('change', () => broadcast('tunnel'));
 tunnel.on('token_rotated', () => {
+  attachments.clearDrafts(hub.sessionId);
   for (const client of clients) {
     if (!client.admin) {
       clients.delete(client);
@@ -173,6 +176,7 @@ tunnel.on('token_rotated', () => {
 const server = http.createServer(async (req, res) => {
   req.on('error', () => res.destroy());
   res.on('error', () => res.destroy());
+  const isUpload = req.method === 'POST' && req.url?.split('?', 1)[0] === '/api/attachments/upload';
   try {
     if (stopping) fail(503, '正在关闭');
     const ctx = requestContext(req);
@@ -198,7 +202,7 @@ const server = http.createServer(async (req, res) => {
       res.setHeader('Cache-Control', pathname.startsWith('/vendor/') || pathname.startsWith('/assets/') ? 'public, max-age=86400' : 'no-store');
       if (pathname === '/') {
         res.setHeader('Referrer-Policy', 'no-referrer');
-        res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self'");
+        res.setHeader('Content-Security-Policy', "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:");
       }
       return stream.pipe(res);
     }
@@ -206,15 +210,52 @@ const server = http.createServer(async (req, res) => {
     if (!pair && !admin && !remote) fail(401, '需要扫码或输入配对码后访问');
     if (!admin && (/^\/api\/(admin|tunnel|pairing)\//.test(pathname) ||
         ['/api/health', '/api/qr', '/api/qr.png'].includes(pathname))) fail(403, '仅允许桌面管理端操作');
-    if (post && req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-      fail(415, '需要 application/json');
-    }
-    const body = post ? await readJsonBody(req) : {};
     const checkCurrent = () => {
       if (!admin && ctx.version !== tunnel.tokenVersion) fail(401, '配对码已刷新');
       if (stopping) fail(503, '正在关闭');
     };
+    const contentType = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
+    if (isUpload) {
+      const sessionId = req.headers['x-session-id'];
+      const generation = hub.generation;
+      let aborted = false;
+      let pendingId;
+      res.on('close', () => {
+        if (res.writableFinished) return;
+        aborted = true;
+        if (pendingId) {
+          try { attachments.remove(pendingId, sessionId); } catch { /* Already claimed or released. */ }
+        }
+      });
+      const checkUpload = () => {
+        if (aborted || res.destroyed || req.aborted) fail(400, '上传已中断');
+        checkCurrent();
+        if (!sessionId || sessionId !== hub.sessionId || generation !== hub.generation || hub.transitioning) {
+          fail(409, '会话已切换，请重新上传');
+        }
+      };
+      checkUpload();
+      if (contentType !== 'application/octet-stream') fail(415, '需要 application/octet-stream');
+      let name;
+      try { name = decodeURIComponent(req.headers['x-upload-name'] || ''); }
+      catch { fail(400, '无效的文件名'); }
+      const attachment = await attachments.upload(req, {
+        name, sessionId, client: admin ? 'admin' : 'remote:' + req.socket.remoteAddress, checkCurrent: checkUpload,
+      });
+      if (aborted || res.destroyed || res.writableEnded || req.aborted) {
+        attachments.remove(attachment.id, sessionId);
+        return;
+      }
+      pendingId = attachment.id;
+      return sendJson(res, 201, { ok: true, attachment });
+    }
+    if (post && contentType !== 'application/json') fail(415, '需要 application/json');
+    const body = post ? await readJsonBody(req) : {};
     checkCurrent();
+    if (post && pathname === '/api/attachments/remove') {
+      attachments.remove(body.id, hub.sessionId);
+      return sendJson(res, 200, { ok: true });
+    }
     if (pair) {
       if (!tunnel.verifyToken(body.token)) fail(401, '配对码无效或已刷新');
       return sendJson(res, 200, { ok: true }, { 'Set-Cookie': pairingCookie(req, body.token) });
@@ -257,7 +298,7 @@ const server = http.createServer(async (req, res) => {
     } else if (pathname === '/api/projects/remove') {
       hub.removeProject(body.cwd);
     } else if (pathname === '/api/chat/prompt') {
-      hub.sendPrompt(body.text, body.sessionId).catch(() => {}); // Runtime failures appear in the assistant message.
+      hub.sendPrompt(body.text, body.sessionId, body.attachmentIds).catch(() => {}); // Runtime failures appear in the assistant message.
       return sendJson(res, 202, { ok: true, snapshot: admin ? buildDesktopSnapshot() : buildRemoteSnapshot() });
     } else if (pathname === '/api/chat/queue/remove') {
       if (!hub.removeQueuedPrompt(body.id)) fail(404, '排队消息已执行或不存在');
@@ -289,7 +330,8 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, { ok: true, snapshot: admin ? buildDesktopSnapshot() : buildRemoteSnapshot() });
   } catch (err) {
     if (res.headersSent) return res.destroy();
-    sendJson(res, err.status || 400, { ok: false, error: err.message });
+    const headers = isUpload && !req.complete ? { Connection: 'close' } : {};
+    sendJson(res, err.status || 400, { ok: false, error: err.message, code: err.code, expiredIds: err.expiredIds }, headers);
   }
 });
 
@@ -343,6 +385,7 @@ function shutdown() {
   for (const { ws } of clients) ws.terminate();
   tunnel.stop();
   hub.cleanupRuntime(null);
+  attachments.close();
   server.closeIdleConnections?.();
   setTimeout(() => process.exit(0), 2000).unref();
 }

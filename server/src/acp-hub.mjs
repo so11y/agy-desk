@@ -6,6 +6,7 @@ import { Readable, Writable } from 'node:stream';
 import crypto from 'node:crypto';
 import EventEmitter from 'node:events';
 import { childEnvironment } from './discovery.mjs';
+import { attachmentKind, safeBasename } from './attachments.mjs';
 import * as acp from '@agentclientprotocol/sdk';
 
 export function normalizeWinPath(raw) {
@@ -76,6 +77,20 @@ function folderLabel(p) {
 const MAX_TEXT = 128_000;
 const MAX_QUEUE_BYTES = 256 * 1024;
 const conflict = message => Object.assign(new Error(message), { status: 409 });
+
+function replayAttachment(content) {
+  const source = content.resource || content;
+  const mimeType = /^[\w.+-]+\/[\w.+-]+$/.test(source.mimeType) && source.mimeType.length <= 100
+    ? source.mimeType : 'application/octet-stream';
+  const kind = ['image', 'audio'].includes(content.type) ? content.type : attachmentKind(mimeType);
+  let name = source.name;
+  if (!name && source.uri?.startsWith('file:')) {
+    try { name = decodeURIComponent(new URL(source.uri).pathname.split('/').pop()); } catch {}
+  }
+  const fallback = { image: '图片', audio: '音频', pdf: 'PDF', text: '文本' }[kind] || '文件';
+  return { id: crypto.randomUUID(), name: safeBasename(name || fallback), mimeType, kind,
+    size: Number.isSafeInteger(source.size) && source.size >= 0 ? source.size : null };
+}
 
 function normalizeOptions(options = []) {
   return (options || []).filter(c => Array.isArray(c.options)).map(c => ({
@@ -216,25 +231,21 @@ class SessionBuffer extends EventEmitter {
     }
 
     if (kind === 'user_message_chunk') {
-      const text = update.content?.type === 'text' ? update.content.text : '';
-      if (text) {
-        const last = this.messages[this.messages.length - 1];
-        if (last && last.role === 'user' && last.replayed) {
-          last.text = (last.text + text).slice(0, MAX_TEXT);
-        } else {
-          this.messages.push({
-            id: crypto.randomUUID(),
-            role: 'user',
-            text: text.slice(0, MAX_TEXT),
-            blocks: [],
-            replayed: true,
-            createdAt: Date.now(),
-          });
-        }
-        this.activeAssistantMsgId = null;
-        this.trimHistory();
-        this.emitChange('update');
+      const { content, messageId } = update;
+      if (!['text', 'image', 'audio', 'resource', 'resource_link'].includes(content?.type)) return;
+      if (content.type === 'text' && !content.text) return;
+      let msg = this.messages.at(-1);
+      if (msg?.role !== 'user' || !msg.replayed || (messageId && messageId !== this.replayUserId)) {
+        msg = { id: crypto.randomUUID(), role: 'user', text: '', blocks: [], attachments: [],
+          replayed: true, createdAt: Date.now() };
+        this.messages.push(msg);
+        this.replayUserId = messageId;
       }
+      if (content.type === 'text') msg.text += content.text.slice(0, MAX_TEXT - msg.text.length);
+      else if (msg.attachments.length < 5) msg.attachments.push(replayAttachment(content));
+      this.activeAssistantMsgId = null;
+      this.trimHistory();
+      this.emitChange('update');
       return;
     }
 
@@ -355,8 +366,9 @@ class SessionBuffer extends EventEmitter {
 }
 
 export class AgyAcpHub extends SessionBuffer {
-  constructor({ defaultCwd, appDataDirName = 'agy-desk', isolatedDataPath = null }) {
+  constructor({ defaultCwd, appDataDirName = 'agy-desk', isolatedDataPath = null, attachments = null }) {
     super();
+    this.attachments = attachments;
     this.generation = 0;
     this.listSequence = 0;
     this.transitioning = false;
@@ -662,7 +674,8 @@ export class AgyAcpHub extends SessionBuffer {
       configOptions: this.configOptions,
       approvalPolicy: this.approvalPolicy,
       defaultApprovalPolicy: this.defaultApprovalPolicy,
-      queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt }) => ({ id, text: text.slice(0, 240), createdAt })),
+      queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt, attachments }) =>
+        ({ id, text: text.slice(0, 240), createdAt, attachments })),
       sessions: activeSessions,
       projects: this.buildProjectsTree(),
       archivedSessions: this.buildArchivedSessions(),
@@ -825,12 +838,13 @@ export class AgyAcpHub extends SessionBuffer {
 
   commitSession(cwd, id, title, res, stage = {}) {
     this.addProject(cwd, false);
+    this.clearQueue();
+    if (id !== this.sessionId) this.attachments?.clearDrafts(this.sessionId);
     this.cwd = cwd;
     this.sessionId = id;
     this.sessionTitle = stage.sessionTitle || title;
     this.messages = stage.messages || [];
     this.activeAssistantMsgId = null;
-    this.queuedPrompts = [];
     this.trimHistory();
     this.configOptions = normalizeOptions(res.configOptions ?? stage.configOptions);
     this.tier = res._meta?.antigravity?.tier ?? this.tier;
@@ -871,21 +885,27 @@ export class AgyAcpHub extends SessionBuffer {
 
   removeQueuedPrompt(id) {
     if (typeof id !== 'string' || !id) return false;
-    const before = this.queuedPrompts.length;
-    this.queuedPrompts = this.queuedPrompts.filter((q) => q.id !== id);
-    if (this.queuedPrompts.length === before) return false;
+    const index = this.queuedPrompts.findIndex(q => q.id === id);
+    if (index < 0) return false;
+    const [removed] = this.queuedPrompts.splice(index, 1);
+    this.attachments?.release(removed.attachments);
     this.emitChange('queue_changed');
     return true;
   }
 
-  startTurn(clean) {
-    if (!this.messages.length && this.sessionTitle === '新对话') this.sessionTitle = clean.slice(0, 24);
+  clearQueue() {
+    for (const q of this.queuedPrompts) this.attachments?.release(q.attachments);
+    this.queuedPrompts = [];
+  }
+
+  startTurn(clean, attachments) {
+    if (!this.messages.length && this.sessionTitle === '新对话') this.sessionTitle = (clean || attachments[0].name).slice(0, 24);
     const assistant = { id: crypto.randomUUID(), role: 'assistant', text: '', blocks: [],
       streaming: true, stopReason: null, createdAt: Date.now() };
-    this.messages.push({ id: crypto.randomUUID(), role: 'user', text: clean, blocks: [], createdAt: Date.now() }, assistant);
+    this.messages.push({ id: crypto.randomUUID(), role: 'user', text: clean, blocks: [], attachments, createdAt: Date.now() }, assistant);
     this.trimHistory();
     this.activeAssistantMsgId = assistant.id;
-    this.turn = { id: crypto.randomUUID(), assistant, sessionId: this.sessionId, cancelling: false };
+    this.turn = { id: crypto.randomUUID(), assistant, attachments, sessionId: this.sessionId, cancelling: false };
     this.status = 'busy';
     this.error = null;
     this.emitChange('prompt_started');
@@ -893,13 +913,19 @@ export class AgyAcpHub extends SessionBuffer {
   }
 
   // Deliberately synchronous until the turn or queue entry has been reserved and published.
-  sendPrompt(text, expectedSessionId) {
+  sendPrompt(text, expectedSessionId, attachmentIds = []) {
     if (expectedSessionId !== undefined && expectedSessionId !== this.sessionId) throw conflict('会话已切换，请确认后再发送');
     const clean = typeof text === 'string' ? text.trim() : '';
-    if (!clean) throw Object.assign(new Error('请输入内容'), { status: 400 });
+    if (!Array.isArray(attachmentIds) || attachmentIds.some(id => typeof id !== 'string' || !id)) {
+      throw Object.assign(new Error('无效的附件列表'), { status: 400 });
+    }
+    if (!clean && !attachmentIds.length) throw Object.assign(new Error('请输入内容或添加附件'), { status: 400 });
     if (clean.length > MAX_TEXT) throw Object.assign(new Error('消息过长'), { status: 413 });
     if (this.transitioning) throw conflict('正在切换会话');
     if (!this.connection || !this.sessionId) throw conflict('请先连接 Antigravity');
+    if (attachmentIds.length && !this.attachments) throw conflict('附件服务不可用');
+    const claim = () => attachmentIds.length
+      ? this.attachments.claim(attachmentIds, this.sessionId, this.capabilities?.promptCapabilities) : [];
     if (this.turn) {
       if (this.turn.cancelling) throw conflict('正在停止当前回复，请稍候');
       if (this.queuedPrompts.length >= 20) throw conflict('排队消息已达上限（20 条）');
@@ -907,27 +933,40 @@ export class AgyAcpHub extends SessionBuffer {
       if (this.queuedPrompts.reduce((sum, q) => sum + q.bytes, bytes) > MAX_QUEUE_BYTES) {
         throw Object.assign(new Error('排队消息总大小不能超过 256 KiB'), { status: 413 });
       }
-      this.queuedPrompts.push({ id: crypto.randomUUID(), text: clean, bytes, createdAt: Date.now() });
+      this.queuedPrompts.push({ id: crypto.randomUUID(), text: clean, bytes, attachments: claim(), createdAt: Date.now() });
       this.emitChange('queue_changed');
       return Promise.resolve({ queued: true });
     }
     if (this.status !== 'connected') throw conflict('请先连接并等待当前操作结束');
-    return this.startTurn(clean);
+    return this.startTurn(clean, claim());
   }
 
   async runTurn(turn, text) {
     const msg = turn.assistant;
+    const connection = this.connection;
     try {
+      const prompt = text ? [{ type: 'text', text }] : [];
+      if (turn.attachments.length) {
+        prompt.push(...await this.attachments.buildPromptBlocks(turn.attachments));
+        if (turn !== this.turn || connection !== this.connection || !connection || turn.cancelling) {
+          msg.stopReason = 'cancelled';
+          return;
+        }
+      }
+      turn.dispatched = true;
       const res = await this.request(acp.methods.agent.session.prompt, {
-        sessionId: turn.sessionId, prompt: [{ type: 'text', text }],
+        sessionId: turn.sessionId, prompt,
       }, 30 * 60_000);
       if (turn !== this.turn) return;
       msg.stopReason = res?.stopReason || 'unknown';
     } catch (err) {
       if (turn !== this.turn) return;
-      msg.error = err.message;
+      // A rejected ACP request can include parts of its original payload in the error.
+      msg.error = !turn.dispatched ? '附件读取失败，请重新上传' :
+        turn.attachments.length ? '发送附件失败，请检查文件格式或重试' : err.message;
       if (err.code === 'ACP_TIMEOUT') this.cleanupRuntime('生成超时，请重新连接');
     } finally {
+      this.attachments?.release(turn.attachments, turn.dispatched);
       if (turn === this.turn) {
         clearTimeout(turn.timer);
         this.clearPermissions();
@@ -936,14 +975,14 @@ export class AgyAcpHub extends SessionBuffer {
         this.activeAssistantMsgId = null;
         this.turn = null;
         this.status = 'connected';
-        if (msg.error || msg.stopReason !== 'end_turn') this.queuedPrompts = [];
+        if (msg.error || msg.stopReason !== 'end_turn') this.clearQueue();
         this.trimHistory();
         this.emitChange(msg.error ? 'prompt_error' : 'prompt_finished');
         void this.refreshSessionsSafe();
         if (!turn.cancelling && !msg.error && msg.stopReason === 'end_turn' && this.connection &&
             this.sessionId === turn.sessionId && !this.transitioning && this.queuedPrompts.length > 0) {
           const next = this.queuedPrompts.shift();
-          this.startTurn(next.text).catch(() => {});
+          this.startTurn(next.text, next.attachments).catch(() => {});
         }
       }
     }
@@ -954,13 +993,14 @@ export class AgyAcpHub extends SessionBuffer {
     if (expectedTurnId !== undefined && turn?.id !== expectedTurnId) throw conflict('当前回复已结束');
     if (!turn || turn.cancelling) return;
     turn.cancelling = true;
-    this.queuedPrompts = [];
+    this.clearQueue();
     this.clearPermissions();
     this.emitChange('cancelling');
     const recover = () => {
       if (this.turn === turn) this.cleanupRuntime('停止失败或超时，已断开，请重新连接');
     };
     turn.timer = setTimeout(recover, 8000);
+    if (!turn.dispatched) return;
     try {
       Promise.resolve(this.connection.agent.notify(acp.methods.agent.session.cancel, { sessionId: turn.sessionId })).catch(recover);
     } catch { recover(); }
@@ -1064,9 +1104,11 @@ export class AgyAcpHub extends SessionBuffer {
     ++this.generation;
     ++this.listSequence;
     clearTimeout(this.turn?.timer);
+    if (this.turn) this.attachments?.release(this.turn.attachments, this.turn.dispatched);
+    this.attachments?.clearDrafts(this.sessionId);
     this.turn = null;
     this.replay = null;
-    this.queuedPrompts = [];
+    this.clearQueue();
     this.clearPermissions();
     const { connection, child } = this;
     this.connection = null;

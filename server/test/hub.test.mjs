@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { AttachmentStore } from '../src/attachments.mjs';
 import { AgyAcpHub, pickAutoAllowOption } from '../src/acp-hub.mjs';
 import { fixtureDir } from './fixtures.mjs';
 
@@ -11,21 +13,155 @@ class TestHub extends AgyAcpHub {
   loadSettings() { return { defaultApprovalPolicy: 'ask' }; }
   readAccountProfile() { return null; }
   refreshSessionsSafe() {}
-  constructor() {
-    super({ defaultCwd: process.cwd() });
+  constructor(attachments) {
+    super({ defaultCwd: process.cwd(), attachments });
     this.connection = { agent: { notify() {} } };
+    this.capabilities = { promptCapabilities: { image: true, audio: true, embeddedContext: true } };
     this.sessionId = 'session';
     this.status = 'connected';
     this.started = [];
   }
   request(_, params) {
+    this.prompt = params.prompt;
     this.started.push(params.prompt[0].text);
     return new Promise((resolve, reject) => {
       this.finish = stopReason => resolve({ stopReason });
       this.fail = reject;
+      this.emit('dispatched');
     });
   }
 }
+
+function withFiles(t) {
+  const store = new AttachmentStore({ baseDir: fixtureDir(t) });
+  t.after(() => store.close());
+  const hub = new TestHub(store);
+  const upload = () => store.upload(Readable.from([Buffer.from('private payload')]), {
+    name: 'code.js', sessionId: hub.sessionId, client: 'test', checkCurrent() {},
+  });
+  return { hub, store, upload };
+}
+
+test('attachment-only turns reserve synchronously and FIFO snapshots contain only summaries', async t => {
+  const { hub, store, upload } = withFiles(t);
+  const a = await upload(), b = await upload();
+  assert.throws(() => hub.sendPrompt('', 'stale', [a.id]), { status: 409 });
+  assert.throws(() => hub.sendPrompt('', 'session', 'x'), { status: 400 });
+  const first = hub.sendPrompt('', 'session', [a.id]);
+  assert.equal(hub.status, 'busy');
+  assert.equal(hub.sessionTitle, 'code.js');
+  assert.throws(() => hub.sendPrompt('again', 'session', [a.id]), { status: 409 });
+  await hub.sendPrompt('next', 'session', [b.id]);
+  assert.deepEqual(hub.snapshot().queuedPrompts[0].attachments, [b]);
+  assert.deepEqual(hub.snapshot().messages[0].attachments, [a]);
+  assert.doesNotMatch(JSON.stringify(hub.snapshot()), /private payload|file:\/\/\//);
+  await new Promise(resolve => hub.once('dispatched', resolve));
+  assert.equal(hub.prompt.length, 1);
+  assert.equal(hub.prompt[0].resource.text, 'private payload');
+  const second = new Promise(resolve => hub.once('dispatched', resolve));
+  hub.finish('end_turn');
+  await first;
+  await second;
+  assert.equal(hub.prompt[0].text, 'next');
+  assert.equal(hub.prompt[1].resource.text, 'private payload');
+  hub.finish('end_turn');
+  await new Promise(setImmediate);
+  assert.equal(store.bytes, 0);
+});
+
+test('hub passes negotiated capabilities through direct and queued attachment claims', async t => {
+  const { hub, store, upload } = withFiles(t);
+  const a = await upload(), b = await upload();
+  hub.capabilities = { promptCapabilities: { embeddedContext: false } };
+  const dispatched = new Promise(resolve => hub.once('dispatched', resolve));
+  const first = hub.sendPrompt('', 'session', [a.id]);
+  await dispatched;
+  assert.equal(hub.prompt[0].type, 'resource_link');
+  hub.capabilities = null;
+  await hub.sendPrompt('queued', 'session', [b.id]);
+  const second = new Promise(resolve => hub.once('dispatched', resolve));
+  hub.finish('end_turn');
+  await first;
+  await second;
+  assert.equal(hub.prompt[1].type, 'resource_link');
+  hub.finish('end_turn');
+  await new Promise(setImmediate);
+  assert.equal(store.entries.get(a.id).state, 'released');
+  assert.equal(store.entries.get(b.id).state, 'released');
+});
+
+test('queue removal, cancel, failure, session change and runtime cleanup release references', async t => {
+  const { hub, store, upload } = withFiles(t);
+  const first = hub.sendPrompt('A');
+  await hub.sendPrompt('', 'session', [(await upload()).id]);
+  assert.equal(hub.removeQueuedPrompt(hub.queuedPrompts[0].id), true);
+  assert.equal(store.bytes, 0);
+  await hub.sendPrompt('', 'session', [(await upload()).id]);
+  hub.cancelTurn(hub.turn.id);
+  assert.equal(store.bytes, 0);
+  hub.finish('cancelled');
+  await first;
+  const error = hub.sendPrompt('B');
+  await hub.sendPrompt('', 'session', [(await upload()).id]);
+  hub.fail(new Error('error'));
+  await error;
+  assert.equal(store.bytes, 0);
+  await upload();
+  hub.commitSession(process.cwd(), 'other', 'other', {});
+  assert.equal(store.bytes, 0);
+  const last = hub.sendPrompt('', 'other', [(await upload()).id]);
+  hub.cleanupRuntime(null);
+  await last;
+  store.sweep();
+  assert.equal(store.bytes, 0);
+  assert.deepEqual(hub.started, ['A', 'B']);
+});
+
+test('cancel while reading skips ACP dispatch and releases files', async t => {
+  const { hub, store, upload } = withFiles(t);
+  const turn = hub.sendPrompt('', 'session', [(await upload()).id]);
+  hub.cancelTurn(hub.turn.id);
+  await turn;
+  assert.deepEqual(hub.started, []);
+  assert.equal(hub.messages.at(-1).stopReason, 'cancelled');
+  assert.equal(store.bytes, 0);
+});
+
+test('attachment request failures cannot echo the ACP payload into history', async t => {
+  const { hub, store, upload } = withFiles(t);
+  const file = await upload();
+  const dispatched = new Promise(resolve => hub.once('dispatched', resolve));
+  const turn = hub.sendPrompt('read', 'session', [file.id]);
+  await dispatched;
+  hub.fail(new Error(JSON.stringify(hub.prompt)));
+  await turn;
+  assert.match(hub.messages.at(-1).error, /附件/);
+  assert.doesNotMatch(JSON.stringify(hub.snapshot()), /private payload|file:\/\/\//);
+  assert.equal(store.bytes, 0);
+});
+
+test('staged user replay merges chunks with or without message IDs and never stores content bytes', async () => {
+  const hub = new TestHub();
+  hub.request = async () => {
+    const push = (content, messageId) => hub.handleSessionUpdate({ sessionId: 'loaded',
+      update: { sessionUpdate: 'user_message_chunk', content, messageId } }, hub.generation);
+    push({ type: 'text', text: 'hello' });
+    push({ type: 'resource_link', uri: 'file:///C:/dir/test%20one.doc', size: 12 });
+    push({ type: 'image', mimeType: 'image/png', data: 'private bytes' });
+    push({ type: 'audio', mimeType: 'audio/wav', data: 'private bytes' });
+    push({ type: 'resource', resource: { uri: 'file:///C:/dir/test.pdf', mimeType: 'application/pdf', blob: 'private bytes' } });
+    push({ type: 'text', text: 'two' }, '2');
+    push({ type: 'resource', resource: { uri: 'file:///a.txt', text: 'private bytes' } }, '2');
+    assert.equal(hub.messages.length, 0);
+    return {};
+  };
+  await hub.loadSession('loaded', process.cwd());
+  assert.equal(hub.messages.length, 2);
+  assert.equal(hub.messages[0].text, 'hello');
+  assert.deepEqual(hub.messages[0].attachments.map(a => a.name), ['test one.doc', '图片', '音频', 'test.pdf']);
+  assert.equal(hub.messages[1].attachments[0].name, 'a.txt');
+  assert.doesNotMatch(JSON.stringify(hub.snapshot()), /private bytes|file:\/\/\//);
+});
 
 function oauthFixture(t) {
   const hub = new TestHub();

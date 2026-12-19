@@ -42,7 +42,11 @@
     <main class="main">
       <header class="topbar">
         <div class="topbar-left">
-          <button class="icon-btn menu-btn" id="menuBtn" title="菜单" aria-controls="sidebar">☰</button>
+          <button class="icon-btn menu-btn" id="menuBtn" title="切换侧栏" aria-label="切换侧栏" aria-controls="sidebar">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M9 4v16"></path>
+            </svg>
+          </button>
           <h1 class="chat-title" id="chatTitle">Agy Desk</h1>
         </div>
         <button class="pro-pill" id="tierBtn" title="账号与订阅信息" aria-controls="accountPopover">Pro</button>
@@ -60,9 +64,23 @@
         <section class="queue-tray" id="queueTray" aria-label="排队消息" hidden></section>
         <div class="composer-frame">
           <div class="composer-card">
+            <div id="attachmentTray" class="attachment-tray" aria-label="待发送附件" hidden></div>
             <textarea id="promptInput" rows="1" aria-label="消息" placeholder="输入任何问题..."></textarea>
             <div class="composer-bar">
+              <input id="filePicker" type="file" multiple hidden>
+              <input id="cameraPicker" type="file" accept="image/*" capture="environment" hidden>
+              <input id="photoPicker" type="file" accept="image/*" multiple hidden>
+              <div id="attachMenu" class="attach-menu" hidden>
+                <button id="takePhoto">拍照</button>
+                <button id="pickPhotos">从相册选择</button>
+                <button id="pickFiles">选择文件</button>
+              </div>
               <div class="composer-left">
+                <button class="icon-btn attach-btn" id="attachBtn" title="添加附件" aria-label="添加附件" aria-controls="attachMenu" aria-expanded="false" disabled>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m20.5 11.5-8.8 8.8a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7L9 17.4a2 2 0 0 1-2.8-2.8l8.5-8.5"></path>
+                  </svg>
+                </button>
                 <button class="model-trigger" id="modelTrigger" aria-controls="sheetPanel" disabled>
                   <img class="gemini-sparkle" src="/assets/gemini.svg" alt="" width="16" height="16">
                   <span class="model-name" id="modelLabel">未连接模型</span>
@@ -113,6 +131,7 @@
         </div>
       </footer>
     </main>
+    <div class="drop-overlay" id="dropOverlay" hidden>松开以添加附件</div>
   </div>
 
   <div class="sheet-backdrop" id="sheetBackdrop">
