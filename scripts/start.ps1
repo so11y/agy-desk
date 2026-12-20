@@ -74,37 +74,63 @@ function Confirm-Gateway($state) {
       $health.scriptPath -ne $serverScript) { throw '本地网关身份不匹配' }
 }
 
+function Stop-AgyGateway($state) {
+  if (-not $state) { return }
+  $gateway = Get-VerifiedGateway $state
+  if ($gateway) {
+    try {
+      Confirm-Gateway $state
+      Invoke-GatewayRequest $state 'admin/shutdown' 'POST' | Out-Null
+    } catch { Write-Warning '网关未正常响应，正在核验原进程' }
+    if (-not $gateway.WaitForExit(3500)) {
+      $verified = Get-VerifiedGateway $state
+      if ($verified -and $verified.StartTime -eq $gateway.StartTime -and -not $gateway.HasExited) {
+        & "$env:SystemRoot\System32\taskkill.exe" /PID $verified.Id /T /F | Out-Null
+        if ($LASTEXITCODE -ne 0 -or -not $gateway.WaitForExit(2000)) { throw '无法终止网关进程树' }
+      } elseif (-not $gateway.HasExited) {
+        throw '网关进程身份不匹配，拒绝强制终止'
+      }
+    }
+  }
+  if (-not (Get-Process -Id ([int]$state.pid) -ErrorAction SilentlyContinue)) {
+    if (Test-Path -LiteralPath $runtimeFile -PathType Leaf) {
+      $current = Read-GatewayRuntime
+      if ($current -and $current.pid -eq $state.pid -and $current.adminToken -eq $state.adminToken) {
+        Remove-Item -LiteralPath $runtimeFile -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
+}
+
 try {
   $state = Read-GatewayRuntime
   $gateway = Get-VerifiedGateway $state
+  $runningApps = @(Get-Process -Name 'Agy Desk' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $appExe })
   if ($Stop) {
-    if ($gateway) {
-      try {
-        Confirm-Gateway $state
-        Invoke-GatewayRequest $state 'admin/shutdown' 'POST' | Out-Null
-      } catch { Write-Warning '网关未正常响应，正在核验原进程' }
-      if (-not $gateway.WaitForExit(3500)) {
-        $verified = Get-VerifiedGateway $state
-        if ($verified -and $verified.StartTime -eq $gateway.StartTime -and -not $gateway.HasExited) {
-          & "$env:SystemRoot\System32\taskkill.exe" /PID $verified.Id /T /F | Out-Null
-          if ($LASTEXITCODE -ne 0 -or -not $gateway.WaitForExit(2000)) { throw '无法终止网关进程树' }
-        } elseif (-not $gateway.HasExited) {
-          throw '网关进程身份不匹配，拒绝强制终止'
-        }
-      }
-    }
-    Get-Process -Name 'Agy Desk' -ErrorAction SilentlyContinue |
-      Where-Object { $_.Path -eq $appExe } | Stop-Process -Force
-    if ($state -and -not (Get-Process -Id ([int]$state.pid) -ErrorAction SilentlyContinue)) {
-      $current = Read-GatewayRuntime
-      if ($current -and $current.pid -eq $state.pid -and $current.adminToken -eq $state.adminToken) {
-        Remove-Item -LiteralPath $runtimeFile
-      }
+    Stop-AgyGateway $state
+    if ($runningApps.Count -gt 0) {
+      $runningApps | Stop-Process -Force -ErrorAction SilentlyContinue
     }
     exit 0
   }
 
   if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) { throw "未找到打包后的程序 $appExe" }
+  if ($gateway -and $runningApps.Count -gt 0) {
+    Confirm-Gateway $state
+    $shell = New-Object -ComObject WScript.Shell
+    $shell.AppActivate($runningApps[0].Id) | Out-Null
+    exit 0
+  }
+  if ($runningApps.Count -gt 0) {
+    $runningApps | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 200
+  }
+  if ($gateway) {
+    Stop-AgyGateway $state
+    $state = $null
+    $gateway = $null
+  }
+
   $gemini = Join-Path $env:USERPROFILE '.gemini'
   if ((Test-Path -LiteralPath $gemini) -and ((Get-Item -LiteralPath $gemini -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
     throw '凭据目录不能是重解析点'
@@ -120,41 +146,40 @@ try {
     }
   }
   $env:AGY_DESK_RUNTIME_FILE = $runtimeFile
-  if ($gateway) {
-    Confirm-Gateway $state
-    $env:AGY_DESK_ADMIN_TOKEN = $state.adminToken
-    $env:AGY_DESK_PORT = [string]$state.port
-  } else {
-    if (-not $env:AGY_DESK_PORT) { $env:AGY_DESK_PORT = '3188' }
-    if ([int]$env:AGY_DESK_PORT -lt 1 -or [int]$env:AGY_DESK_PORT -gt 65535) { throw '端口无效' }
-    if (Get-NetTCPConnection -LocalPort ([int]$env:AGY_DESK_PORT) -State Listen -ErrorAction SilentlyContinue) {
-      throw "端口 $env:AGY_DESK_PORT 已被占用，拒绝连接未知服务"
-    }
-    [IO.Directory]::CreateDirectory($logsDir) | Out-Null
-    # The runtime record contains a reusable administrator secret.
-    Protect-GatewayPath $logsDir -Directory
-    $bytes = New-Object byte[] 32
-    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-    $env:AGY_DESK_ADMIN_TOKEN = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-    $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
-    $child = Start-Process -FilePath $node -ArgumentList ('"' + $serverScript + '"') -PassThru -WorkingDirectory (Join-Path $root 'server') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logsDir 'server.out.log') -RedirectStandardError (Join-Path $logsDir 'server.err.log')
-    $deadline = (Get-Date).AddSeconds(15)
-    $ready = $false
-    do {
-      Start-Sleep -Milliseconds 200
-      if ($child.HasExited) { throw '网关启动失败，请检查 logs\server.err.log' }
-      $state = Read-GatewayRuntime
-      if ($state -and $state.pid -eq $child.Id -and $state.adminToken -ceq $env:AGY_DESK_ADMIN_TOKEN) {
-        try { Confirm-Gateway $state; $ready = $true } catch { continue }
-      }
-    } until ($ready -or (Get-Date) -gt $deadline)
-    if (-not $ready) {
-      if (-not $child.HasExited) { Stop-Process -InputObject $child -Force }
-      throw '网关启动超时，请检查 logs\server.err.log'
-    }
+  if (-not $env:AGY_DESK_PORT) { $env:AGY_DESK_PORT = '3188' }
+  if ([int]$env:AGY_DESK_PORT -lt 1 -or [int]$env:AGY_DESK_PORT -gt 65535) { throw '端口无效' }
+  if (Get-NetTCPConnection -LocalPort ([int]$env:AGY_DESK_PORT) -State Listen -ErrorAction SilentlyContinue) {
+    throw "端口 $env:AGY_DESK_PORT 已被占用，拒绝连接未知服务"
   }
-  Start-Process -FilePath $appExe -WorkingDirectory (Split-Path -Parent $appExe)
+  [IO.Directory]::CreateDirectory($logsDir) | Out-Null
+  # The runtime record contains a reusable administrator secret.
+  Protect-GatewayPath $logsDir -Directory
+  $bytes = New-Object byte[] 32
+  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+  $env:AGY_DESK_ADMIN_TOKEN = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
+  $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
+  $child = Start-Process -FilePath $node -ArgumentList ('"' + $serverScript + '"') -PassThru -WorkingDirectory (Join-Path $root 'server') -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logsDir 'server.out.log') -RedirectStandardError (Join-Path $logsDir 'server.err.log')
+  $deadline = (Get-Date).AddSeconds(15)
+  $ready = $false
+  do {
+    Start-Sleep -Milliseconds 200
+    if ($child.HasExited) { throw '网关启动失败，请检查 logs\server.err.log' }
+    $state = Read-GatewayRuntime
+    if ($state -and $state.pid -eq $child.Id -and $state.adminToken -ceq $env:AGY_DESK_ADMIN_TOKEN) {
+      try { Confirm-Gateway $state; $ready = $true } catch { continue }
+    }
+  } until ($ready -or (Get-Date) -gt $deadline)
+  if (-not $ready) {
+    if (-not $child.HasExited) { Stop-Process -InputObject $child -Force }
+    throw '网关启动超时，请检查 logs\server.err.log'
+  }
+  try {
+    $app = Start-Process -FilePath $appExe -WorkingDirectory (Split-Path -Parent $appExe) -PassThru
+    $app.WaitForExit()
+  } finally {
+    Stop-AgyGateway $state
+  }
 } catch {
   if ($Stop) { throw }
   $shell = New-Object -ComObject WScript.Shell
