@@ -1,8 +1,9 @@
-import { marked, Renderer } from '/vendor/marked.esm.js';
-import DOMPurify from '/vendor/purify.es.mjs';
-import hljs from '/vendor/highlight.es.min.js';
+import { marked, Renderer, type Tokens } from 'marked';
+import DOMPurify from 'dompurify';
+import hljs from 'highlight.js/lib/common';
+import type { TextBlock } from '../types/gateway';
 
-export function escapeHtml(s) {
+function escapeHtml(s: string) {
   return String(s ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -11,7 +12,7 @@ export function escapeHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
-function fileReference(href, label) {
+function fileReference(href: string, label?: string) {
   let path = href.replace(/^file:\/\//i, '').replace(/^\/(?=[a-z]:)/i, '');
   try { path = decodeURIComponent(path); } catch { /* Keep malformed escapes readable. */ }
   const name = label || escapeHtml(path.split(/[\\/]/).filter(Boolean).pop() || '文件');
@@ -21,16 +22,16 @@ function fileReference(href, label) {
 class MessageRenderer extends Renderer {
   // Only the renderer can introduce controls, links and CSS classes.
   html() { return ''; }
-  image({ text }) { return escapeHtml(text); }
+  image({ text }: Tokens.Image) { return escapeHtml(text); }
 
   // GFM does not autolink bare file URLs. Leave code spans and fences untouched.
-  text(token) {
-    if (token.tokens || token.escaped || !/file:\/\//i.test(token.text)) return super.text(token);
+  text(token: Tokens.Text | Tokens.Escape) {
+    if (token.type === 'escape' || token.tokens || token.escaped || !/file:\/\//i.test(token.text)) return super.text(token);
     const parts = token.text.split(/(\bfile:\/\/[^\s<>"'，。；、）)\]]+)/i);
-    return parts.map((part, i) => i % 2 ? fileReference(part) : super.text({ text: part })).join('');
+    return parts.map((part, i) => i % 2 ? fileReference(part) : super.text({ type: 'text', raw: part, text: part })).join('');
   }
 
-  link({ href, text, tokens }) {
+  link({ href, text, tokens }: Tokens.Link) {
     if (/^file:\/\//i.test(href)) {
       return fileReference(href, /^file:\/\//i.test(text) ? '' : this.parser.parseInline(tokens));
     }
@@ -42,7 +43,7 @@ class MessageRenderer extends Renderer {
     return label;
   }
 
-  code({ text, lang }) {
+  code({ text, lang }: Tokens.Code) {
     const language = lang?.trim().split(/\s+/, 1)[0];
     const code = language && hljs.getLanguage(language)
       ? hljs.highlight(text, { language }).value
@@ -53,12 +54,12 @@ class MessageRenderer extends Renderer {
       '<pre><code class="hljs">' + code + '</code></pre></div>';
   }
 
-  table(token) {
+  table(token: Tokens.Table) {
     return '<div class="md-table-wrap">' + super.table(token) + '</div>';
   }
 }
 
-const options = { gfm: true, breaks: true, renderer: new MessageRenderer() };
+const options = { async: false as const, gfm: true, breaks: true, renderer: new MessageRenderer() };
 const sanitizeOptions = {
   ALLOWED_TAGS: [
     'p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'strong', 'em', 'del',
@@ -72,6 +73,17 @@ const sanitizeOptions = {
   ALLOW_DATA_ATTR: false,
 };
 
-export function renderMarkdown(text) {
+export function renderMarkdown(text: string) {
   return DOMPurify.sanitize(marked.parse(String(text ?? ''), options), sanitizeOptions);
+}
+
+const completed = new WeakMap<TextBlock, string>();
+
+export function completedMarkdown(block: TextBlock) {
+  let html = completed.get(block);
+  if (html === undefined) {
+    html = renderMarkdown(block.text);
+    completed.set(block, html);
+  }
+  return html;
 }

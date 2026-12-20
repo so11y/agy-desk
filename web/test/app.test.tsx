@@ -1,0 +1,170 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { App } from '../src/App';
+import { useComposer } from '../src/stores/composerStore';
+import { useGateway } from '../src/stores/gatewayStore';
+import { readCollapsed, useUi } from '../src/stores/uiStore';
+import { mockTransport, photo, snapshot } from './fixtures';
+
+async function start(initial = snapshot()) {
+  const transport = mockTransport();
+  const view = render(<App />);
+  const request = transport.requests.shift()!;
+  expect(request.path).toBe('/api/state');
+  await request.reply({ snapshot: initial });
+  return { ...transport, view };
+}
+
+it('persists desktop collapse across reload, independent of the mobile drawer', async () => {
+  const { view } = await start();
+  const menu = screen.getByRole('button', { name: '切换侧栏' });
+  const sidebar = document.getElementById('sidebar')!;
+  fireEvent.click(menu);
+  expect(document.getElementById('appShell')).toHaveClass('sidebar-collapsed');
+  expect(sidebar).toHaveAttribute('inert');
+  expect(localStorage.getItem('agyDesk.sidebarCollapsed')).toBe('1');
+  vi.stubGlobal('innerWidth', 768);
+  fireEvent.resize(window);
+  fireEvent.click(menu);
+  expect(sidebar).toHaveClass('open');
+  expect(document.getElementById('backdrop')).toHaveClass('show');
+  expect(sidebar).not.toHaveAttribute('inert');
+  view.unmount();
+  vi.stubGlobal('innerWidth', 769);
+  useUi.setState({ ...useUi.getInitialState(), sidebarCollapsed: readCollapsed() });
+  await start();
+  const restored = screen.getByRole('button', { name: '切换侧栏' });
+  expect(restored).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(restored);
+  expect(restored).toHaveAttribute('aria-expanded', 'true');
+  expect(localStorage.getItem('agyDesk.sidebarCollapsed')).toBe('0');
+});
+
+it('touch menu opens camera, gallery and file inputs without refocusing the keyboard', async () => {
+  vi.stubGlobal('innerWidth', 400);
+  const { uploads, sockets } = await start();
+  const input = screen.getByLabelText('消息');
+  const attach = screen.getByLabelText('添加附件');
+  for (const [name, id] of [['拍照', 'cameraPicker'], ['从相册选择', 'photoPicker'], ['选择文件', 'filePicker']]) {
+    const picker = document.getElementById(id)!;
+    const open = vi.spyOn(picker, 'click');
+    input.focus();
+    fireEvent.click(attach);
+    expect(attach).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByText(name));
+    expect(open).toHaveBeenCalledOnce();
+    expect(attach).toHaveAttribute('aria-expanded', 'false');
+    expect(input).not.toHaveFocus();
+  }
+  fireEvent.change(document.getElementById('cameraPicker')!, { target: { files: [photo] } });
+  expect(input).not.toHaveFocus();
+  sockets[0].revoke();
+  expect(uploads[0].aborted).toBe(true);
+  expect(useComposer.getState().drafts).toHaveLength(0);
+  expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
+});
+
+it('binds prompt and cancel IDs and discards delayed responses from before re-pairing', async () => {
+  const { requests, sockets } = await start(snapshot(1, { status: 'busy', activeTurnId: 'turn' }));
+  const input = screen.getByLabelText('消息');
+  fireEvent.change(input, { target: { value: 'draft' } });
+  fireEvent.click(screen.getByRole('button', { name: '加入排队' }));
+  fireEvent.click(screen.getByRole('button', { name: '停止当前回复' }));
+  const [send, cancel] = requests.splice(0);
+  expect(send).toMatchObject({ path: '/api/chat/prompt', body: { sessionId: 'session', text: 'draft' } });
+  expect(cancel).toMatchObject({ path: '/api/chat/cancel', body: { turnId: 'turn' } });
+  sockets[0].revoke();
+  expect(send.signal.aborted && cancel.signal.aborted).toBe(true);
+  expect(screen.getByRole('dialog', { name: '配对验证' })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('配对码'), { target: { value: 'synthetic' } });
+  fireEvent.click(screen.getByRole('button', { name: '验证并进入' }));
+  expect(requests[0]).toMatchObject({ path: '/api/auth/pair', body: { token: 'synthetic' } });
+  await requests[0].reply({ ok: true });
+  expect(requests[1].path).toBe('/api/state');
+  await requests[1].reply({ snapshot: snapshot(2) });
+  await send.reply({}, 401);
+  await cancel.reply({ snapshot: snapshot(3) });
+  expect(useGateway.getState().authRequired).toBe(false);
+  expect(useGateway.getState().snapshot?.revision).toBe(2);
+  expect(input).toHaveValue('draft');
+});
+
+it('does not let a streaming snapshot clear a local send error', async () => {
+  const { requests, sockets } = await start();
+  const input = screen.getByLabelText('消息');
+  fireEvent.change(input, { target: { value: 'keep this' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  await requests[0].reply({ error: '请稍后重试' }, 409);
+  sockets[0].sendSnapshot(snapshot(2, { status: 'busy' }));
+  sockets[0].sendSnapshot(snapshot(3, { error: '网关故障' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('请稍后重试');
+  expect(input).toHaveValue('keep this');
+  fireEvent.click(screen.getByLabelText('关闭提示'));
+  expect(screen.getByRole('alert')).toHaveTextContent('网关故障');
+});
+
+it('persists default Turbo and connects and disconnects ACP inside settings', async () => {
+  const { requests } = await start();
+  fireEvent.click(document.getElementById('settingsTrigger')!);
+  const sheet = within(screen.getByRole('dialog', { name: '设置' }));
+  const toggle = sheet.getByRole('switch', { name: '默认开启 Turbo' });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  expect(requests[0]).toMatchObject({ path: '/api/settings', body: { defaultApprovalPolicy: 'turbo' } });
+  await requests[0].reply({ snapshot: snapshot(2, { defaultApprovalPolicy: 'turbo', approvalPolicy: 'turbo' }) });
+  expect(toggle).toBeChecked();
+  fireEvent.click(sheet.getByText('断开连接'));
+  expect(requests[1]).toMatchObject({ path: '/api/agents/agy/disconnect', body: {} });
+  await requests[1].reply({ snapshot: snapshot(3, { status: 'disconnected', sessionId: null, defaultApprovalPolicy: 'turbo' }) });
+  fireEvent.click(sheet.getByText('连接'));
+  expect(requests[2]).toMatchObject({ path: '/api/agents/agy/connect', body: {} });
+  await requests[2].reply({ snapshot: snapshot(4, { defaultApprovalPolicy: 'turbo' }) });
+  expect(sheet.getByText('断开连接')).toBeEnabled();
+});
+
+it('keeps mode hidden and handles model, approval, permissions and archive actions', async () => {
+  const session = { sessionId: 'old', title: '示例对话', cwd: 'E:/project', updatedAt: '' };
+  const { requests } = await start(snapshot(1, {
+    configOptions: [
+      { id: 'mode', name: '隐藏模式', currentValue: 'm', options: [{ value: 'm' }] },
+      { id: 'model', name: '模型', currentValue: 'a', options: [{ value: 'a', name: 'Neon' }, { value: 'b', name: 'Carbon' }] },
+    ],
+    projects: [{ cwd: session.cwd, name: 'project', active: true, sessions: [session] }],
+    archivedSessions: [{ ...session, sessionId: 'archived', title: '历史对话' }],
+    pendingPermissions: [{ id: 'p', title: '查看文件', options: [{ name: '允许一次', kind: 'allow_once', optionId: 'yes' }] }],
+  }));
+  fireEvent.click(screen.getByText('Neon'));
+  expect(screen.queryByText('隐藏模式')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('Carbon'));
+  expect(requests[0]).toMatchObject({ path: '/api/session/config', body: { configId: 'model', value: 'b' } });
+  fireEvent.click(screen.getByText('完成'));
+  fireEvent.click(screen.getByText('审批'));
+  fireEvent.click(screen.getByText('Turbo（全自动）'));
+  expect(requests[1]).toMatchObject({ path: '/api/session/approval-policy', body: { policy: 'turbo' } });
+  fireEvent.click(screen.getByText('允许一次'));
+  expect(requests[2]).toMatchObject({ path: '/api/permissions/p', body: { optionId: 'yes' } });
+  fireEvent.click(screen.getByLabelText('归档会话'));
+  expect(requests[3]).toMatchObject({ path: '/api/session/archive', body: { sessionId: 'old', archived: true } });
+  fireEvent.click(screen.getByText('已归档 (1)'));
+  fireEvent.click(screen.getByLabelText('取消归档'));
+  expect(requests[4]).toMatchObject({ path: '/api/session/archive', body: { sessionId: 'archived', archived: false } });
+});
+
+it('locks the mobile layout to the visual viewport when the keyboard opens', async () => {
+  const viewport = Object.assign(new EventTarget(), { height: 850, offsetTop: 0 });
+  vi.stubGlobal('innerHeight', 850);
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('visualViewport', viewport);
+  await start();
+  screen.getByLabelText('消息').focus();
+  viewport.height = 450;
+  viewport.offsetTop = 35;
+  act(() => viewport.dispatchEvent(new Event('resize')));
+  expect(document.body).toHaveClass('kb-open');
+  expect(document.documentElement.style.getPropertyValue('--visible-height')).toBe('450px');
+  expect(document.documentElement.style.getPropertyValue('--visible-top')).toBe('35px');
+  viewport.height = 850;
+  viewport.offsetTop = 0;
+  act(() => viewport.dispatchEvent(new Event('resize')));
+  expect(document.body).not.toHaveClass('kb-open');
+});

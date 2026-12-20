@@ -5,10 +5,13 @@ import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { Readable } from 'node:stream';
 import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
 import { AttachmentStore } from '../src/attachments.mjs';
+import { loadStaticFiles } from '../src/static-assets.mjs';
 import { fixtureDir } from './fixtures.mjs';
 
 const source = fs.readFileSync(new URL('../src/server.mjs', import.meta.url), 'utf8');
+const staticFiles = loadStaticFiles(fileURLToPath(new URL('../public/', import.meta.url)));
 const origin = 'https://example.invalid';
 const headers = { host: 'localhost:3188', origin, cookie: 'agy_desk_token=test',
   'content-type': 'application/octet-stream', 'x-session-id': 's', 'x-upload-name': encodeURIComponent('图.png') };
@@ -21,8 +24,8 @@ function gateway(t) {
     http: { createServer: handler => handler }, Buffer, URL, crypto, stopping: false, PORT: 3188,
     os: { networkInterfaces: () => ({}) }, adminToken: 'unused', attachments,
     tunnel: { tokenVersion: 1, publicUrl: origin, verifyToken: value => value === 'test' },
-    buildRemoteSnapshot: () => ({}), STATIC_FILES: new Map([['/', ['public/index.html', 'text/html']]]),
-    fs: { createReadStream: () => ({ on() {}, pipe() {} }) }, path: { join() {}, dirname() {} }, scriptPath: '',
+    buildRemoteSnapshot: () => ({}), STATIC_FILES: staticFiles,
+    fs: { createReadStream: file => ({ on() {}, pipe(res) { res.file = file; res.body = fs.readFileSync(file); } }) },
     hub: { sessionId: 's', generation: 1, sendPrompt: async (...args) => calls.push(args) },
   };
   // Run the real request context and handler without listening or starting agent discovery.
@@ -160,12 +163,41 @@ test('prompt HTTP errors preserve attachment expiry details', async t => {
   assert.deepEqual(res.data.expiredIds, ['one', 'two']);
 });
 
-test('page keeps strict CSP and permits local blob thumbnails', async t => {
+test('chat routes bind session and turn IDs and reject stale queue removal', async t => {
+  const { request, ctx, calls } = gateway(t);
+  ctx.hub.cancelTurn = (...args) => calls.push(args);
+  ctx.hub.removeQueuedPrompt = () => false;
+  assert.equal((await request('/api/chat/prompt', { text: 'test', sessionId: 's' })).status, 202);
+  assert.equal((await request('/api/chat/cancel', { turnId: 't' })).status, 200);
+  assert.deepEqual(calls, [['test', 's', undefined], ['t']]);
+  const stale = await request('/api/chat/queue/remove', { id: 'old' });
+  assert.equal(stale.status, 404);
+  assert.equal(stale.data.error, '排队消息已执行或不存在');
+});
+
+test('built page keeps strict CSP and serves only literal manifest assets', async t => {
   const { request } = gateway(t);
-  const policy = (await request('/'))['Content-Security-Policy'];
-  for (const directive of ["frame-ancestors 'none'", "object-src 'none'", "script-src 'self'", "style-src 'self'", "img-src 'self' blob:"]) {
-    assert.ok(policy.split('; ').includes(directive));
-  }
-  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const page = await request('/', null, { cookie: '' });
+  assert.equal(page['Cache-Control'], 'no-store');
+  assert.equal(page['Content-Security-Policy'],
+    "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:");
+  const html = page.body.toString();
   assert.doesNotMatch(html, /<script\b(?![^>]*\bsrc=)|<style\b|\s(?:style|on\w+)\s*=/i);
+  const refs = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(m => m[1]);
+  assert.ok(refs.some(url => url.endsWith('.js')) && refs.some(url => url.endsWith('.css')));
+  for (const url of refs) assert.ok(staticFiles.has(url), url);
+  for (const [url, asset] of staticFiles) {
+    if (url === '/') continue;
+    const res = await request(url + '?v=1', null, { cookie: '' });
+    assert.equal(res.file, asset.file);
+    assert.equal(res['X-Content-Type-Options'], 'nosniff');
+    assert.equal(res['Content-Type'], asset.contentType);
+    assert.ok(res.body.length);
+    if (url === '/assets/gemini.svg') assert.equal(res['Cache-Control'], 'no-store');
+    else assert.match(res['Cache-Control'], /immutable/);
+  }
+  for (const url of ['/.vite/manifest.json', '/assets/missing.js', refs[0] + '.map',
+    '/assets/../' + refs[0].slice(1), '/%2e%2e/' + refs[0].slice(1), '/node_modules/ws/index.js']) {
+    assert.equal((await request(url)).status, 404, url);
+  }
 });

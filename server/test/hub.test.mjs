@@ -69,6 +69,14 @@ test('attachment-only turns reserve synchronously and FIFO snapshots contain onl
   assert.equal(store.bytes, 0);
 });
 
+test('snapshot exposes only negotiated prompt capability booleans', () => {
+  const hub = new TestHub();
+  hub.capabilities = { promptCapabilities: { image: true, audio: false, extra: 'private' } };
+  assert.deepEqual(hub.snapshot().promptCapabilities, { image: true, audio: false, embeddedContext: false });
+  hub.capabilities = null;
+  assert.deepEqual(hub.snapshot().promptCapabilities, { image: false, audio: false, embeddedContext: false });
+});
+
 test('hub passes negotiated capabilities through direct and queued attachment claims', async t => {
   const { hub, store, upload } = withFiles(t);
   const a = await upload(), b = await upload();

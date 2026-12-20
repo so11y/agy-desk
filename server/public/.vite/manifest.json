@@ -1,0 +1,18 @@
+{
+  "_markdown-BrI5T3ig.js": {
+    "file": "assets/markdown-BrI5T3ig.js",
+    "name": "markdown"
+  },
+  "index.html": {
+    "file": "assets/index-DB5Bqd_9.js",
+    "name": "index",
+    "src": "index.html",
+    "isEntry": true,
+    "imports": [
+      "_markdown-BrI5T3ig.js"
+    ],
+    "css": [
+      "assets/index-CChA4jMv.css"
+    ]
+  }
+}

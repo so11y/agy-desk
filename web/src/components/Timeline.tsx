@@ -1,0 +1,148 @@
+import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { action } from '../api/client';
+import { copyTextReliable } from '../lib/clipboard';
+import { completedMarkdown, renderMarkdown } from '../lib/markdown';
+import { formatTime } from '../lib/time';
+import { useComposer } from '../stores/composerStore';
+import { reportError, useGateway } from '../stores/gatewayStore';
+import { connected, type Block, type Message, type TextBlock } from '../types/gateway';
+import { StepBlock } from './StepBlock';
+
+type Follow = () => void;
+const Clock = createContext(0);
+
+function Timestamp({ createdAt }: { createdAt: number }) {
+  const now = useContext(Clock);
+  return <time>{formatTime(createdAt, now)}</time>;
+}
+
+function Markdown({ block, streaming, follow }: { block: TextBlock; streaming: boolean; follow: Follow }) {
+  const latest = useRef(block.text);
+  const [sample, setSample] = useState(block.text);
+  useLayoutEffect(() => { latest.current = block.text; }, [block.text]);
+  useEffect(() => {
+    if (!streaming) return;
+    const timer = setInterval(() => setSample(latest.current), 100);
+    return () => clearInterval(timer);
+  }, [streaming]);
+  // Completion bypasses the sampling interval, even if the last token arrived this frame.
+  const complete = streaming ? null : block;
+  const html = useMemo(() => ({ __html: complete ? completedMarkdown(complete) : renderMarkdown(sample) }),
+    [complete, sample]);
+  useLayoutEffect(follow, [html, follow]);
+  return <div className="msg-body" dangerouslySetInnerHTML={html} />;
+}
+
+const MessageBlock = memo(function MessageBlock({ block, streaming, follow }:
+  { block: Block; streaming: boolean; follow: Follow }) {
+  return block.type === 'text' ? <Markdown block={block} streaming={streaming} follow={follow} />
+    : <StepBlock block={block} streaming={streaming} />;
+});
+
+const reasons: Record<string, string> = {
+  cancelled: '已停止', refusal: '模型拒绝继续', max_tokens: '已达回复长度上限', max_turn_requests: '已达本轮请求上限',
+};
+
+function AssistantBody({ message, follow }: { message: Message; follow: Follow }) {
+  const { blocks, text, error, streaming, stopReason, truncated } = message;
+  const stopped = !streaming && stopReason && stopReason !== 'end_turn';
+  const status = [truncated && '内容过长，预览已截断', stopped && (reasons[stopReason] || '回复已中止')].filter(Boolean).join(' · ');
+  const content: Block[] = blocks.length || !text ? blocks : [{ id: 'legacy-' + message.id, type: 'text', text }];
+  return <>
+    <div className="msg-blocks">
+      {content.map((block, i) => <MessageBlock key={block.id} block={block} follow={follow}
+        streaming={!!streaming && (block.type === 'thought' || i === content.length - 1)} />)}
+    </div>
+    {streaming && content.at(-1)?.type !== 'text' &&
+      <div className="working-line"><span className="shimmer-text">Working</span></div>}
+    {error ? <div className="inline-error">错误：{error}</div> :
+      status && <div className={truncated ? 'inline-error' : 'muted msg-meta'}>{status}</div>}
+  </>;
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(false), 1200);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return <button className={'mini-action' + (copied ? ' copied' : '')} title="复制" aria-label="复制"
+    onClick={async () => {
+      try { await copyTextReliable(text); setCopied(true); } catch { reportError('复制失败'); }
+    }}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>;
+}
+
+const MessageRow = memo(function MessageRow({ message, follow }: { message: Message; follow: Follow }) {
+  const user = message.role === 'user';
+  const copy = message.text ? <CopyButton text={message.text} /> : null;
+  return <article className={'msg ' + message.role}>
+    <div className="msg-bubble">
+      {user ? <>
+        <div className="message-attachments">
+          {message.attachments?.map(a => <span key={a.id} title={a.name}>{a.name}</span>)}
+        </div>
+        <div>{message.text}</div>
+      </> : <AssistantBody message={message} follow={follow} />}
+    </div>
+    {!message.streaming && <div className="msg-meta">
+      {!user && copy}<Timestamp createdAt={message.createdAt} />{user && copy}
+    </div>}
+  </article>;
+});
+
+function Welcome() {
+  const status = useGateway(s => s.snapshot?.agy.status);
+  const online = useGateway(s => s.online);
+  return <div className="empty-state">
+    {connected(status) ? <>
+      <h2>你好，Antigravity 已就绪</h2><p>点击下方模型可随时切换 Gemini / Claude 与思考强度。</p>
+    </> : <>
+      <h2>连接本机 Antigravity</h2><p>点击下方按钮建立 ACP 会话。</p>
+      <button className="primary" disabled={!online || !status || status === 'connecting'}
+        onClick={() => void action('/api/agents/agy/connect')}>
+        {status === 'connecting' ? '正在连接…' : '连接 Antigravity (agy)'}
+      </button>
+    </>}
+  </div>;
+}
+
+async function copyCode(target: HTMLElement) {
+  const button = target.closest('.md-code-copy');
+  const code = button?.closest('.md-code-wrap')?.querySelector('pre code');
+  if (!button || !code) return;
+  try {
+    await copyTextReliable(code.textContent || '');
+    button.textContent = '已复制';
+    setTimeout(() => { button.textContent = '复制'; }, 1200);
+  } catch { reportError('复制失败'); }
+}
+
+export function Timeline() {
+  const list = useGateway(s => s.snapshot?.agy.messages);
+  const session = useGateway(s => s.snapshot?.agy.sessionId);
+  const sentCount = useComposer(s => s.sentCount);
+  const [now, setNow] = useState(Date.now);
+  const container = useRef<HTMLElement>(null);
+  const sticky = useRef(true);
+  const follow = useCallback(() => {
+    const el = container.current;
+    if (el && sticky.current) el.scrollTop = el.scrollHeight;
+  }, []);
+  useLayoutEffect(() => { sticky.current = true; }, [session, sentCount]);
+  useLayoutEffect(follow, [list, session, sentCount, follow]);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+  return <section id="messages" ref={container} className="messages" aria-label="对话消息"
+    onClick={e => void copyCode(e.target as HTMLElement)} onScroll={e => {
+      const el = e.currentTarget;
+      sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 95;
+    }}>
+    <Clock value={now}>
+      {list?.length ? list.map(message => <MessageRow key={message.id} message={message} follow={follow} />) : <Welcome />}
+    </Clock>
+  </section>;
+}

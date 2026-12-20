@@ -1,0 +1,191 @@
+/* Bottom Sheet Modal */
+.sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.38);
+  display: none;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 55;
+}
+.sheet-backdrop.show { display: flex; }
+
+.sheet-panel {
+  width: 100%;
+  max-width: 560px;
+  max-height: 72%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  background: var(--bg);
+  border-radius: 20px 20px 0 0;
+  padding: 14px 16px calc(18px + env(safe-area-inset-bottom));
+  box-shadow: 0 -8px 30px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sheet-handle {
+  width: 36px;
+  height: 4px;
+  border-radius: 99px;
+  background: #d5d9e2;
+  margin: 0 auto 2px;
+}
+.config-options { display: flex; flex-direction: column; gap: 14px; }
+.config-hint { font-size: 13px; }
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sheet-head h3 { margin: 0; font-size: 15px; font-weight: 600; }
+.cfg-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-3);
+  margin-bottom: 7px;
+}
+.cfg-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.cfg-chip {
+  font-size: 13px;
+  padding: 6px 12px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink-2);
+}
+.cfg-chip.selected {
+  background: var(--accent-soft);
+  border-color: #93c5fd;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Settings Sheet */
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--sidebar);
+}
+.setting-toggle-row { cursor: pointer; }
+.setting-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.setting-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.setting-desc {
+  font-size: 12px;
+  color: var(--ink-3);
+  line-height: 1.4;
+}
+.setting-action-btn {
+  flex-shrink: 0;
+  min-width: 78px;
+  padding: 7px 14px;
+  border-radius: 99px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.setting-action-btn.connect {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.setting-action-btn.connect:hover:not(:disabled) {
+  background: #2563eb;
+  border-color: #2563eb;
+}
+.setting-action-btn.disconnect {
+  background: var(--bg);
+  border-color: var(--border-strong);
+  color: var(--ink-2);
+}
+.setting-action-btn.disconnect:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+}
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.switch input {
+  position: absolute;
+  opacity: 0;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  cursor: pointer;
+}
+.switch-track {
+  width: 44px;
+  height: 26px;
+  border-radius: 99px;
+  background: #d1d5db;
+  position: relative;
+  transition: background 0.16s ease;
+}
+.switch-track::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
+  transition: transform 0.16s ease;
+}
+.switch input:checked + .switch-track {
+  background: var(--accent);
+}
+.switch input:checked + .switch-track::after {
+  transform: translateX(18px);
+}
+.switch input:disabled + .switch-track {
+  opacity: 0.45;
+}
+
+.auth-overlay {
+  position: fixed;
+  inset: 0;
+  background: var(--sidebar);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 70;
+}
+.auth-overlay.show { display: flex; }
+.auth-box {
+  width: 100%;
+  max-width: 360px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 22px;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.auth-box h2 { margin: 0; font-size: 17px; }
+.auth-box p { margin: 0; font-size: 13px; color: var(--ink-2); }

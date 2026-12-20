@@ -658,6 +658,7 @@ export class AgyAcpHub extends SessionBuffer {
   }
 
   snapshot() {
+    const pc = this.capabilities?.promptCapabilities;
     const activeKey = pathKey(this.cwd);
     const activeSessions = this.sessions.filter((s) => pathKey(s.cwd) === activeKey);
     return {
@@ -672,6 +673,11 @@ export class AgyAcpHub extends SessionBuffer {
       sessionTitle: this.sessionTitle,
       cwd: this.cwd,
       configOptions: this.configOptions,
+      promptCapabilities: {
+        image: Boolean(pc?.image),
+        audio: Boolean(pc?.audio),
+        embeddedContext: Boolean(pc?.embeddedContext),
+      },
       approvalPolicy: this.approvalPolicy,
       defaultApprovalPolicy: this.defaultApprovalPolicy,
       queuedPrompts: this.queuedPrompts.map(({ id, text, createdAt, attachments }) =>
