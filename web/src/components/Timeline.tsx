@@ -1,5 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { ArrowDown, Check, Copy } from 'lucide-react';
 import { action } from '../api/client';
 import { copyTextReliable } from '../lib/clipboard';
 import { completedMarkdown, renderMarkdown } from '../lib/markdown';
@@ -124,25 +124,62 @@ export function Timeline() {
   const session = useGateway(s => s.snapshot?.agy.sessionId);
   const sentCount = useComposer(s => s.sentCount);
   const [now, setNow] = useState(Date.now);
+  const [showJump, setShowJump] = useState(false);
   const container = useRef<HTMLElement>(null);
   const sticky = useRef(true);
+  const lastTop = useRef(0);
+  const syncJump = useCallback((el: HTMLElement) => {
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setShowJump(gap > 160);
+  }, []);
   const follow = useCallback(() => {
     const el = container.current;
-    if (el && sticky.current) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    if (sticky.current) {
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+      setShowJump(false);
+    } else {
+      syncJump(el);
+    }
+  }, [syncJump]);
+  const jumpToBottom = useCallback(() => {
+    const el = container.current;
+    if (!el) return;
+    sticky.current = true;
+    setShowJump(false);
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+    lastTop.current = el.scrollHeight;
   }, []);
-  useLayoutEffect(() => { sticky.current = true; }, [session, sentCount]);
+  useLayoutEffect(() => { sticky.current = true; setShowJump(false); }, [session, sentCount]);
   useLayoutEffect(follow, [list, session, sentCount, follow]);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
-  return <section id="messages" ref={container} className="messages" aria-label="对话消息"
-    onClick={e => void copyCode(e.target as HTMLElement)} onScroll={e => {
-      const el = e.currentTarget;
-      sticky.current = el.scrollHeight - el.scrollTop - el.clientHeight < 95;
-    }}>
-    <Clock value={now}>
-      {list?.length ? list.map(message => <MessageRow key={message.id} message={message} follow={follow} />) : <Welcome />}
-    </Clock>
-  </section>;
+  return <div className="messages-wrap">
+    <section id="messages" ref={container} className="messages" aria-label="对话消息"
+      onClick={e => void copyCode(e.target as HTMLElement)}
+      onWheel={e => { if (e.deltaY < 0) sticky.current = false; }}
+      onScroll={e => {
+        const el = e.currentTarget;
+        const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (el.scrollTop < lastTop.current - 2 && gap >= 24) sticky.current = false;
+        else sticky.current = gap < 95;
+        lastTop.current = el.scrollTop;
+        setShowJump(gap > 160);
+      }}>
+      <div className="messages-inner">
+        <Clock value={now}>
+          {list?.length ? list.map(message => <MessageRow key={message.id} message={message} follow={follow} />) : <Welcome />}
+        </Clock>
+      </div>
+    </section>
+    {showJump && <button type="button" className="scroll-bottom-btn" title="回到底部" aria-label="回到底部"
+      onClick={jumpToBottom}><ArrowDown size={16} strokeWidth={2} aria-hidden="true" /></button>}
+  </div>;
 }

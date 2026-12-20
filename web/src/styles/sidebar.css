@@ -28,6 +28,10 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  padding-right: 4px;
+  margin-right: -8px;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
 }

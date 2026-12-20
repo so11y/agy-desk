@@ -93,6 +93,30 @@ it('preserves collapsed plans and only follows new content within 95px of the bo
   expect(list.scrollTop).toBe(1000);
 });
 
+it('shows jump-to-bottom button when scrolled up and pauses follow on upward wheel', () => {
+  const update = (revision: number) => publish(snapshot(revision, { messages: [{ ...base, blocks: [
+    { id: 'text', type: 'text', text: 'line ' + revision },
+  ] }] }));
+  update(1);
+  render(<Timeline />);
+  const list = screen.getByLabelText('对话消息');
+  Object.defineProperties(list, { scrollHeight: { value: 1200 }, clientHeight: { value: 500 } });
+  list.scrollTop = 700;
+  fireEvent.scroll(list);
+  expect(screen.queryByLabelText('回到底部')).toBeNull();
+  fireEvent.wheel(list, { deltaY: -40 });
+  list.scrollTop = 450;
+  fireEvent.scroll(list);
+  const jump = screen.getByLabelText('回到底部');
+  expect(jump).toBeInTheDocument();
+  update(2);
+  expect(list.scrollTop).toBe(450);
+  fireEvent.click(jump);
+  expect(screen.queryByLabelText('回到底部')).toBeNull();
+  update(3);
+  expect(list.scrollTop).toBe(1200);
+});
+
 it('sanitizes markdown, renders safe links and retains copyable highlighted code', () => {
   const html = renderMarkdown([
     'file:///C:/folder/report.txt [doc](file:///C:/a.pdf) [web](https://example.org)',
