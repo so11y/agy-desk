@@ -22,13 +22,17 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: { proxy: { '/api': gateway, '/ws': { ...gateway, ws: true } } },
   build: {
-    outDir: '../server/public',
+    outDir: 'dist',
     emptyOutDir: true,
     assetsDir: 'assets',
     assetsInlineLimit: 0,
     manifest: true,
     sourcemap: false,
     rollupOptions: {
+      input: {
+        index: 'index.html',
+        desktop: 'desktop.html',
+      },
       output: {
         manualChunks: {
           markdown: ['marked', 'dompurify', 'highlight.js/lib/common'],

@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+:root {
+  --bg: #ffffff;
+  --page: #f6f7f9;
+  --surface: #f4f6f9;
+  --border: #e6e8ee;
+  --border-strong: #d5d9e2;
+  --ink: #1f2329;
+  --ink-2: #5c6472;
+  --ink-3: #8c94a3;
+  --accent: #2563eb;
+  --ok: #10b981;
+  --danger: #dc2626;
+  --sans: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --mono: "JetBrainsMono Nerd Font", "Cascadia Code", Consolas, ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(15, 23, 42, 0.16) transparent;
+}
+
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(15, 23, 42, 0.14);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+
+html, body, #root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+input {
+  user-select: text;
+}

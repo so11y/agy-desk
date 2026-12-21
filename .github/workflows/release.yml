@@ -1,0 +1,66 @@
+name: Release Agy Desk
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-tauri:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Download and verify official devtunnel.exe (1.0.1338)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+          $url = "https://tunnelsassetsprod.blob.core.windows.net/cli/1.0.1338+932252c8a1/devtunnel.exe"
+          $out = "bin\devtunnel.exe"
+          Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing
+          $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToUpperInvariant()
+          if ($hash -ne "CB2D8470A77930221F23415A57BC5D6901B89DE6C091A3CFBC563E4BF0E7B4EB") {
+            throw "Unexpected devtunnel.exe SHA-256: $hash"
+          }
+
+      - name: Install web dependencies, test, and build
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Run Rust unit & integration tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
+      - name: Build and publish Tauri v2 release with signed updater
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: .
+          tauriScript: npm --prefix web exec tauri --
+          tagName: v__VERSION__
+          releaseName: 'Agy Desk v__VERSION__'
+          releaseBody: 'Agy Desk Windows x64 Tauri v2 release (standalone installer + auto-update).'
+          releaseDraft: false
+          prerelease: false
+          includeUpdaterJson: true

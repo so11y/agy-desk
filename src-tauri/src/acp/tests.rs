@@ -1,0 +1,394 @@
+use super::*;
+
+#[tokio::test]
+async fn ndjson_interleaves_split_updates_and_permission_with_prompt() {
+    let (_tmp, h, rx) = setup();
+    let (client, agent) = tokio::io::duplex(64);
+    let (read, write) = tokio::io::split(client);
+    let (from_hub, mut to_hub) = tokio::io::split(agent);
+    let mut lines = BufReader::new(from_hub).lines();
+    let transport = h.clone();
+    let task = tokio::spawn(async move { transport.exchange(0, write, read, rx).await });
+    timeout(Duration::from_secs(5), async {
+        h.policy("turbo",false).unwrap();
+        h.prompt(&json!({"text":"first\nsecond"})).unwrap();
+        let line = lines.next_line().await.unwrap().unwrap();
+        let rpc:Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(rpc["jsonrpc"], "2.0");
+        assert_eq!(rpc["method"], "session/prompt");
+        assert_eq!(rpc["params"]["prompt"][0]["text"], "first\nsecond");
+        let update = json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"收到"}}}});
+        let permission = json!({"jsonrpc":"2.0","id":"ask","method":"session/request_permission","params":{
+            "sessionId":"s","options":[{"optionId":"yes","kind":"allow_once"}]}});
+        for chunk in format!("{update}\r\n{permission}\n").as_bytes().chunks(7){
+            to_hub.write_all(chunk).await.unwrap();
+        }
+        let reply:Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(reply["id"],"ask");
+        assert_eq!(reply["result"]["outcome"]["optionId"],"yes");
+        let result = json!({"jsonrpc":"2.0","id":rpc["id"],"result":{"stopReason":"end_turn"}});
+        to_hub.write_all(format!("{result}\n").as_bytes()).await.unwrap();
+        let list:Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(list["method"],"session/list");
+        assert_eq!(h.snapshot()["messages"][1]["text"],"收到");
+        assert_eq!(h.snapshot()["status"],"connected");
+    }).await.unwrap();
+    h.shutdown();
+    task.await.unwrap();
+}
+
+fn setup() -> (tempfile::TempDir, Hub, mpsc::UnboundedReceiver<Value>) {
+    let tmp = crate::fixture();
+    let attachments = Attachments::new(tmp.path().join("files")).unwrap();
+    let hub = Hub::new(
+        tmp.path().join("agy-desk"),
+        tmp.path().to_string_lossy().into_owned(),
+        attachments,
+        tokio::sync::watch::channel("state").0,
+    );
+    let rx = hub.mock_connected();
+    (tmp, hub, rx)
+}
+async fn next(rx: &mut mpsc::UnboundedReceiver<Value>, method: &str) -> Value {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let v = rx.recv().await.unwrap();
+            if v["method"] == method {
+                return v;
+            }
+            assert_eq!(v["method"], "session/list");
+        }
+    })
+    .await
+    .unwrap()
+}
+fn reply(h: &Hub, request: &Value, result: Value) {
+    h.receive(
+        0,
+        json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+    );
+}
+fn update(h: &Hub, session: &str, update: Value) {
+    h.receive(0,json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}));
+}
+
+#[tokio::test]
+async fn staged_replay_is_atomic_and_strips_payloads() {
+    let (_tmp, hub, mut rx) = setup();
+    for ok in [false, true] {
+        let h = hub.clone();
+        let load = tokio::spawn(async move {
+            h.change(Change::Load {
+                session: "saved".into(),
+                cwd: String::new(),
+                title: "fallback".into(),
+            })
+            .await
+        });
+        let req = next(&mut rx, "session/load").await;
+        assert_eq!(req["params"]["mcpServers"], json!([]));
+        for c in [
+            json!({"type":"text","text":"hello "}),
+            json!({"type":"image","mimeType":"image/jpeg","data":"PRIVATE"}),
+            json!({"type":"resource","resource":{"uri":"file:///C:/a%20b.txt","mimeType":"text/plain","text":"PRIVATE"}}),
+            json!({"type":"text","text":"world"}),
+        ] {
+            update(
+                &hub,
+                "saved",
+                json!({"sessionUpdate":"user_message_chunk","content":c}),
+            );
+        }
+        update(
+            &hub,
+            "saved",
+            json!({"sessionUpdate":"user_message_chunk","messageId":"new","content":{"type":"audio","data":"PRIVATE"}}),
+        );
+        update(
+            &hub,
+            "saved",
+            json!({"sessionUpdate":"session_info_update","title":"loaded"}),
+        );
+        update(
+            &hub,
+            "saved",
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}),
+        );
+        assert_eq!(hub.snapshot()["messages"], json!([]));
+        if !ok {
+            hub.receive(
+                0,
+                json!({"jsonrpc":"2.0","id":req["id"],"error":{"message":"failed"}}),
+            );
+            assert!(load.await.unwrap().is_err());
+            assert_eq!(hub.session(), "s");
+            continue;
+        }
+        reply(&hub, &req, json!({}));
+        load.await.unwrap().unwrap();
+        let snap = hub.snapshot();
+        let msgs = &snap["messages"];
+        assert_eq!(snap["sessionTitle"], "loaded");
+        assert_eq!(msgs.as_array().unwrap().len(), 3);
+        assert_eq!(msgs[0]["text"], "hello world");
+        assert_eq!(msgs[0]["attachments"][1]["name"], "a b.txt");
+        assert_eq!(msgs[1]["attachments"][0]["name"], "音频");
+        assert_eq!(msgs[2]["streaming"], false);
+        assert!(!snap.to_string().contains("PRIVATE"));
+    }
+}
+
+#[tokio::test]
+async fn config_and_paged_listing() {
+    let (_tmp, h, mut rx) = setup();
+    let clone = h.clone();
+    let task = tokio::spawn(async move { clone.change(Change::New(String::new())).await });
+    let req = next(&mut rx, "session/new").await;
+    let cwd = req["params"]["cwd"].clone();
+    reply(
+        &h,
+        &req,
+        json!({"sessionId":"new","_meta":{"antigravity":{"tier":{"name":"Pro"}}},"configOptions":[
+        {"id":"mode","options":[{"value":"ask"},{"value":2},{"options":[{"value":"fast"}]}]},
+        {"id":"approval","options":[{"value":"a"}]}]}),
+    );
+    task.await.unwrap().unwrap();
+    let page = next(&mut rx, "session/list").await;
+    assert_eq!(page["params"], json!({"cwd":cwd}));
+    reply(
+        &h,
+        &page,
+        json!({"sessions":[{"sessionId":"a","updatedAt":"2025"},{"sessionId":"other","cwd":"wrong"}],"nextCursor":"2"}),
+    );
+    let page = next(&mut rx, "session/list").await;
+    assert_eq!(page["params"]["cursor"], "2");
+    reply(
+        &h,
+        &page,
+        json!({"sessions":[{"sessionId":"a"},{"sessionId":"b","updatedAt":"2026"}]}),
+    );
+    let clone = h.clone();
+    let task = tokio::spawn(async move {
+        clone
+            .change(Change::Config {
+                config: "mode".into(),
+                value: "fast".into(),
+            })
+            .await
+    });
+    let req = next(&mut rx, "session/set_config_option").await;
+    assert_eq!(
+        req["params"],
+        json!({"sessionId":"new","configId":"mode","value":"fast"})
+    );
+    reply(&h, &req, json!({}));
+    task.await.unwrap().unwrap();
+    tokio::task::yield_now().await;
+    let snap = h.snapshot();
+    assert_eq!(snap["configOptions"].as_array().unwrap().len(), 2);
+    assert_eq!(snap["configOptions"][0]["currentValue"], "fast");
+    assert_eq!(
+        snap["configOptions"][0]["options"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(snap["tier"]["name"], "Pro");
+    assert_eq!(snap["sessions"].as_array().unwrap().len(), 2);
+    assert_eq!(snap["sessions"][0]["sessionId"], "b");
+    h.archive("b", true).unwrap();
+    assert_eq!(h.snapshot()["archivedSessions"][0]["sessionId"], "b");
+}
+
+#[tokio::test]
+async fn fifo_drains_only_after_end_turn_and_rejects_stale_cancel() {
+    let (_tmp, h, mut rx) = setup();
+    for text in ["one", "two", "three", "discard"] {
+        h.prompt(&json!({"sessionId":"s","text":text})).unwrap();
+    }
+    let snap = h.snapshot();
+    assert_eq!(snap["status"], "busy");
+    assert_eq!(snap["queuedPrompts"].as_array().unwrap().len(), 3);
+    assert!(h.archive("s", true).is_err());
+    assert!(h.prompt(&json!({"sessionId":"old","text":"x"})).is_err());
+    for text in ["one", "two", "three"] {
+        let req = next(&mut rx, "session/prompt").await;
+        assert_eq!(
+            req["params"],
+            json!({"sessionId":"s","prompt":[{"type":"text","text":text}]})
+        );
+        if text != "one" {
+            assert!(h.cancel(Some(&snap["activeTurnId"])).is_err());
+        }
+        reply(
+            &h,
+            &req,
+            json!({"stopReason":if text=="three"{"max_tokens"}else{"end_turn"}}),
+        );
+    }
+    tokio::task::yield_now().await;
+    assert_eq!(h.snapshot()["messages"].as_array().unwrap().len(), 6);
+    assert_eq!(h.snapshot()["queuedPrompts"], json!([]));
+    assert_eq!(h.snapshot()["status"], "connected");
+}
+
+#[tokio::test]
+async fn queue_limits_use_utf8_bytes_and_full_text() {
+    let (_tmp, h, mut rx) = setup();
+    assert_eq!(
+        h.prompt(&json!({"text":"😀".repeat(64_001)}))
+            .unwrap_err()
+            .status,
+        413
+    );
+    h.prompt(&json!({"text":"first"})).unwrap();
+    let queued = "你".repeat(87_381);
+    h.prompt(&json!({"text":queued})).unwrap();
+    assert_eq!(h.snapshot()["queuedPrompts"][0]["text"], "你".repeat(240));
+    assert_eq!(h.prompt(&json!({"text":"ab"})).unwrap_err().status, 413);
+    let req = next(&mut rx, "session/prompt").await;
+    reply(&h, &req, json!({"stopReason":"end_turn"}));
+    assert_eq!(
+        next(&mut rx, "session/prompt").await["params"]["prompt"][0]["text"],
+        queued
+    );
+    for _ in 0..20 {
+        h.prompt(&json!({"text":"queued"})).unwrap();
+    }
+    assert_eq!(
+        h.prompt(&json!({"text":"overflow"})).unwrap_err().status,
+        409
+    );
+    h.cancel(None).unwrap();
+    let cancel = next(&mut rx, "session/cancel").await;
+    assert!(cancel.get("id").is_none());
+    assert_eq!(cancel["params"], json!({"sessionId":"s"}));
+    assert!(h.snapshot()["queuedPrompts"].as_array().unwrap().is_empty());
+    h.shutdown();
+}
+
+#[tokio::test]
+async fn queued_files_release_and_errors_hide_payload() {
+    let (tmp, h, mut rx) = setup();
+    let store = h.lock().attachments.clone();
+    h.lock().caps =
+        json!({"promptCapabilities":{"embeddedContext":true,"image":true,"unknown":true}});
+    let mut files = vec![];
+    for _ in 0..3 {
+        let mut u = store.begin("note", "s", "test".into()).unwrap();
+        u.write(b"PRIVATE").await.unwrap();
+        let file = u.finish().await.unwrap();
+        u.commit();
+        h.prompt(&json!({"attachmentIds":[file.id]})).unwrap();
+        files.push(file);
+    }
+    let snap = h.snapshot();
+    assert_eq!(
+        snap["promptCapabilities"],
+        json!({"embeddedContext":true,"image":true,"audio":false})
+    );
+    let qid = snap["queuedPrompts"][0]["id"].as_str().unwrap();
+    h.remove_queued(qid).unwrap();
+    assert_eq!(h.remove_queued(qid).unwrap_err().status, 404);
+    assert!(!tmp.path().join("files").join(&files[1].id).exists());
+    let req = next(&mut rx, "session/prompt").await;
+    assert_eq!(req["params"]["prompt"][0]["resource"]["text"], "PRIVATE");
+    h.receive(
+        0,
+        json!({"jsonrpc":"2.0","id":req["id"],"error":{"message":"PRIVATE"}}),
+    );
+    tokio::task::yield_now().await;
+    assert!(!h.snapshot().to_string().contains("PRIVATE"));
+    assert_eq!(
+        std::fs::read_dir(tmp.path().join("files")).unwrap().count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn ask_turbo_and_request_cancellation() {
+    let (tmp, h, mut rx) = setup();
+    h.prompt(&json!({"text":"hi"})).unwrap();
+    next(&mut rx, "session/prompt").await;
+    let ask = |id: u64, kind: &str| {
+        h.receive(0,json!({"jsonrpc":"2.0","method":"session/request_permission","id":id,
+        "params":{"sessionId":"s","options":[{"optionId":"ok","name":"Allow once","kind":kind},{"optionId":"deny","kind":"reject_once"}]}}))
+    };
+    ask(10, "allow_always");
+    ask(11, "allow_once");
+    assert_eq!(h.lock().permissions.len(), 2);
+    h.policy("turbo", true).unwrap();
+    assert_eq!(
+        storage::read_json(&tmp.path().join("agy-desk").join(SETTINGS))["defaultApprovalPolicy"],
+        "turbo"
+    );
+    assert_eq!(
+        rx.recv().await.unwrap(),
+        json!({"jsonrpc":"2.0","id":11,"result":{"outcome":{"outcome":"selected","optionId":"ok"}}})
+    );
+    let id = h.snapshot()["pendingPermissions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(h.resolve_permission(&id, Some("unknown")).is_err());
+    h.resolve_permission(&id, Some("deny")).unwrap();
+    assert_eq!(
+        rx.recv().await.unwrap()["result"]["outcome"]["optionId"],
+        "deny"
+    );
+    ask(12, "ALLOW_ONCE");
+    assert_eq!(rx.recv().await.unwrap()["id"], 12);
+    ask(13, "allow_once_more");
+    h.receive(
+        0,
+        json!({"jsonrpc":"2.0","method":"$/cancel_request","params":{"requestId":13}}),
+    );
+    assert_eq!(
+        rx.recv().await.unwrap()["result"]["outcome"]["outcome"],
+        "cancelled"
+    );
+    assert_eq!(
+        allow_once(&json!([{"optionId":"","kind":"allow_once"},{"optionId":"OK","kind":"allow"}])),
+        None
+    );
+    h.shutdown();
+}
+
+#[test]
+fn block_merging_preview_limits_and_history() {
+    let mut b = SessionBuffer::default();
+    for kind in [
+        "agent_thought_chunk",
+        "agent_message_chunk",
+        "agent_message_chunk",
+    ] {
+        b.update(
+            &json!({"sessionUpdate":kind,"content":{"type":"text","text":"x"}}),
+            true,
+            false,
+        );
+    }
+    b.update(&json!({"sessionUpdate":"tool_call","toolCallId":"t","locations":[{"path":"a","line":3}],"rawInput":{"test":1}}),true,false);
+    b.update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","content":[{"type":"diff","path":"a","newText":"ok"}]}),true,false);
+    b.update(
+        &json!({"sessionUpdate":"plan","entries":[{"content":"hello"}]}),
+        true,
+        false,
+    );
+    let blocks = &b.messages[0].blocks;
+    assert!(blocks[0]["finishedAt"].is_number());
+    assert_eq!(blocks[1]["text"], "xx");
+    assert_eq!(blocks[2]["locations"][0], "a:3");
+    assert_eq!(blocks[2]["outputPreview"], "[diff] a\n+ ok");
+    assert_eq!(blocks[3]["entries"][0]["status"], "pending");
+    for _ in 0..65 {
+        b.start("message", &[]);
+    }
+    assert_eq!(b.messages.len(), 120);
+    for _ in 0..20 {
+        b.start(&"x".repeat(MAX_TEXT), &[]);
+    }
+    assert!(b.messages.len() <= 32);
+}

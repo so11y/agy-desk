@@ -1,7 +1,7 @@
 node_modules/
-logs/
 dist/
 release/
 bin/
-desktop/.nsh/
+src-tauri/target/
+src-tauri/gen/
 *.log

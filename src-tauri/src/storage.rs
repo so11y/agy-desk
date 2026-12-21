@@ -1,0 +1,170 @@
+use serde_json::Value;
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::Path,
+    time::SystemTime,
+};
+
+pub fn is_link(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.is_symlink()
+    }
+}
+
+pub fn check_dir(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_dir() || is_link(&meta) {
+        return Err(io::Error::other("目录不能是链接或联接点"));
+    }
+    Ok(())
+}
+
+pub fn ensure_dir(path: &Path) -> io::Result<()> {
+    if let Some(p) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        ensure_dir(p)?;
+    }
+    match check_dir(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut b = builder;
+                b.mode(0o700);
+                b
+            };
+            if let Err(e) = builder.create(path) {
+                if e.kind() != io::ErrorKind::AlreadyExists {
+                    return Err(e);
+                }
+            }
+            check_dir(path)
+        }
+        res => res,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity(pub u64, pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    pub id: Identity,
+    pub links: u64,
+    pub modified: SystemTime,
+    pub size: u64,
+}
+
+pub fn stat(file: &File) -> io::Result<Stat> {
+    let meta = file.metadata()?;
+    if is_link(&meta) {
+        return Err(io::Error::other("不允许重解析点"));
+    }
+    #[cfg(windows)]
+    let (id, links) = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        // SAFETY: file owns the handle and the API initializes the whole structure on success.
+        let mut info = std::mem::MaybeUninit::uninit();
+        let info = unsafe {
+            if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            info.assume_init()
+        };
+        (
+            Identity(
+                info.dwVolumeSerialNumber as u64,
+                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            ),
+            u64::from(info.nNumberOfLinks),
+        )
+    };
+    #[cfg(unix)]
+    let (id, links) = {
+        use std::os::unix::fs::MetadataExt;
+        (Identity(meta.dev(), meta.ino()), meta.nlink())
+    };
+    Ok(Stat {
+        id,
+        links,
+        modified: meta.modified()?,
+        size: meta.len(),
+    })
+}
+
+pub fn dir_id(path: &Path) -> io::Result<Identity> {
+    check_dir(path)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::*;
+        opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    Ok(stat(&opts.open(path)?)?.id)
+}
+
+pub fn open_regular(path: &Path) -> io::Result<File> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || is_link(&meta) {
+        return Err(io::Error::other("必须是普通文件"));
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let f = opts.open(path)?;
+    let m = f.metadata()?;
+    if !m.is_file() || is_link(&m) {
+        return Err(io::Error::other("文件已变更"));
+    }
+    Ok(f)
+}
+
+pub fn exclusive(path: &Path) -> io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
+}
+
+pub fn read_json(path: &Path) -> Value {
+    open_regular(path)
+        .ok()
+        .and_then(|f| serde_json::from_reader(f).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_json(path: &Path, value: &Value) -> io::Result<()> {
+    let parent = path.parent().unwrap();
+    ensure_dir(parent)?;
+    let tmp = parent.join(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let mut file = exclusive(&tmp)?;
+    let result = (|| {
+        file.write_all(&serde_json::to_vec_pretty(value)?)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
