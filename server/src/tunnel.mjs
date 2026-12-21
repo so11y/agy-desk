@@ -348,8 +348,23 @@ export class TunnelManager extends EventEmitter {
     try {
       const { code, stdout, stderr } = await runCommandOutput(devtunnelPath, ['user', 'show', '-j'], 12_000);
       if (op !== this.authOpSeq) return this.devtunnelAuth;
-      const raw = stdout || stderr;
+      const raw = [stdout, stderr].filter(Boolean).join('\n');
       const parsed = parseDevtunnelUserOutput(raw);
+      const tokenExpired = /(?:token\s+refresh\s+failed|token\s+expired|login\s+expired)/i.test(raw);
+      if (tokenExpired) {
+        this.devtunnelAuth = {
+          status: 'logged_out',
+          loggedIn: false,
+          account: null,
+          provider: null,
+          verificationUrl: null,
+          userCode: null,
+          error: '隧道登录已过期，请重新登录',
+          tokenExpired: true,
+        };
+        this.emitChange();
+        return this.devtunnelAuth;
+      }
       if (code !== 0 || (!parsed.loggedIn && !/not\s+logged\s+in/i.test(raw) && parseJsonBlock(raw)?.loggedIn !== false)) {
         throw new Error('无法确认隧道登录状态');
       }
@@ -525,6 +540,10 @@ export class TunnelManager extends EventEmitter {
     if (op !== this.authOpSeq) return this.snapshot();
     if (auth.status === 'error') throw new Error(auth.error);
     if (!auth.loggedIn) {
+      if (auth.tokenExpired) {
+        await runCommandOutput(devtunnelPath, ['user', 'logout'], 10_000).catch(() => {});
+        if (op !== this.authOpSeq) return this.snapshot();
+      }
       return this.loginDevtunnel(devtunnelPath, { provider, autoStartOnSuccess: true });
     }
     return this.launchDevtunnelHost(devtunnelPath);

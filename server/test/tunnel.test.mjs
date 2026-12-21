@@ -198,3 +198,21 @@ test('dedicated port check accepts devtunnel 1.0.1338 headerOptionDescription an
   await start;
   assert.deepEqual(children[0].args, ['host', 'demo-1338']);
 });
+
+test('expired GitHub token refresh clears stale cache and proceeds to fresh device-code login', async t => {
+  const { manager: m, commands, children } = cli(t);
+  const start = m.startDevtunnel('mock', { provider: 'github' });
+  const show = commands.shift();
+  assert.deepEqual(show.args.slice(0, 2), ['user', 'show']);
+  show.callback(Object.assign(new Error('failed'), { code: 1 }), '', 'GitHub token refresh failed.\n');
+  await tick();
+  assert.equal(m.devtunnelAuth.status, 'logged_out');
+  assert.match(m.devtunnelAuth.error, /过期/);
+  const logout = commands.shift();
+  assert.deepEqual(logout.args, ['user', 'logout']);
+  logout.callback(null, '', '');
+  await tick();
+  await start;
+  assert.equal(m.devtunnelAuth.status, 'logging_in');
+  assert.deepEqual(children[0].args, ['user', 'login', '--github', '-d']);
+});
