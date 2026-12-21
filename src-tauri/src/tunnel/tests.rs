@@ -185,3 +185,51 @@ async fn startup_deadline_stops_only_unready_host() {
     }
     assert_eq!(t.snapshot(true)["status"], "error");
 }
+
+#[test]
+fn select_interfaces_filters_fake_ip_tun_and_prefers_real_lan() {
+    let picked = select_interfaces(vec![
+        ("Loopback".into(), IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1))),
+        ("Mihomo".into(), IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))),
+        (
+            "Unknown Tun".into(),
+            IpAddr::V4(Ipv4Addr::new(198, 19, 0, 2)),
+        ),
+        ("Sing-Box".into(), IpAddr::V4(Ipv4Addr::new(172, 19, 0, 1))),
+        (
+            "Tailscale".into(),
+            IpAddr::V4(Ipv4Addr::new(100, 100, 1, 2)),
+        ),
+        ("WLAN".into(), IpAddr::V4(Ipv4Addr::new(192, 168, 1, 20))),
+        ("Ethernet".into(), IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+    ]);
+    assert_eq!(picked[0], Ipv4Addr::new(192, 168, 1, 20));
+    assert_eq!(picked[1], Ipv4Addr::new(10, 0, 0, 5));
+    assert!(!picked.contains(&Ipv4Addr::new(198, 18, 0, 1)));
+    assert!(!picked.contains(&Ipv4Addr::new(198, 19, 0, 2)));
+}
+
+#[test]
+fn parse_tunnel_list_accepts_empty_account_warning_and_surfaces_errors() {
+    let empty = Output {
+        ok: true,
+        stdout: r#"{"warning":"No tunnels found."}"#.into(),
+        stderr: String::new(),
+    };
+    assert!(parse_tunnel_list(&empty).unwrap().is_empty());
+
+    let populated = Output {
+        ok: true,
+        stdout: r#"{"tunnels":[{"tunnelId":"demo.jpe1"}]}"#.into(),
+        stderr: String::new(),
+    };
+    assert_eq!(parse_tunnel_list(&populated).unwrap().len(), 1);
+
+    let failed = Output {
+        ok: false,
+        stdout: String::new(),
+        stderr: "Unauthorized: token expired\n".into(),
+    };
+    let err = parse_tunnel_list(&failed).unwrap_err();
+    assert!(err.message.contains("Unauthorized: token expired"));
+}

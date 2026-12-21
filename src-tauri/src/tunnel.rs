@@ -41,21 +41,53 @@ fn token() -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-pub fn interfaces() -> Vec<Ipv4Addr> {
+fn is_fake_ip_tun(ip: Ipv4Addr) -> bool {
+    let [a, b, _, _] = ip.octets();
+    // RFC 2544 benchmarking range, commonly used by Clash/Mihomo/Sing-box Fake-IP TUN adapters.
+    a == 198 && (b == 18 || b == 19)
+}
+
+fn ip_rank(ip: Ipv4Addr) -> u8 {
+    let [a, b, _, _] = ip.octets();
+    if a == 192 && b == 168 {
+        0
+    } else if a == 10 {
+        1
+    } else if a == 172 && (16..=31).contains(&b) {
+        2
+    } else if a == 100 && (64..=127).contains(&b) {
+        // CGNAT / Tailscale / virtual mesh interfaces
+        4
+    } else {
+        3
+    }
+}
+
+fn select_interfaces(raw: Vec<(String, IpAddr)>) -> Vec<Ipv4Addr> {
     static VIRTUAL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("(?i)vEthernet|WSL|Hyper-V|VMware|VirtualBox|Loopback|Tailscale|Clash|Meta")
-            .unwrap()
+        Regex::new(
+            r"(?i)vEthernet|WSL|Hyper-V|VMware|VirtualBox|Loopback|Tailscale|Clash|Mihomo|FlClash|Meta|Sing-?Box|Wintun|WireGuard|ZeroTier|Docker|Npcap|Radmin|Hamachi|utun|\btun\b|\btap\b|VPN",
+        )
+        .unwrap()
     });
     let mut addresses = Vec::new();
-    for (name, ip) in local_ip_address::list_afinet_netifas().unwrap_or_default() {
+    for (name, ip) in raw {
         if let IpAddr::V4(ip) = ip {
-            if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() {
-                addresses.push((VIRTUAL.is_match(&name), ip));
+            if !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_unspecified()
+                && !is_fake_ip_tun(ip)
+            {
+                addresses.push((VIRTUAL.is_match(&name), ip_rank(ip), ip));
             }
         }
     }
-    addresses.sort_by_key(|(virtual_net, _)| *virtual_net);
-    addresses.into_iter().map(|(_, ip)| ip).collect()
+    addresses.sort_by_key(|(virtual_net, rank, _)| (*virtual_net, *rank));
+    addresses.into_iter().map(|(_, _, ip)| ip).collect()
+}
+
+pub fn interfaces() -> Vec<Ipv4Addr> {
+    select_interfaces(local_ip_address::list_afinet_netifas().unwrap_or_default())
 }
 
 pub fn qr_png(url: &str) -> Result<Vec<u8>> {
@@ -278,6 +310,40 @@ impl Output {
     fn json(&self) -> Value {
         parse_json(&self.stdout)
     }
+    fn error_detail(&self) -> Option<String> {
+        let json = self.json();
+        if let Some(msg) = json["error"].as_str().filter(|s| !s.trim().is_empty()) {
+            return Some(crate::clip(msg.trim(), 160));
+        }
+        for raw in [&self.stderr, &self.stdout] {
+            if let Some(line) = raw.lines().map(str::trim).find(|l| !l.is_empty()) {
+                return Some(crate::clip(line, 160));
+            }
+        }
+        None
+    }
+}
+
+fn parse_tunnel_list(out: &Output) -> Result<Vec<Value>> {
+    let result = out.json();
+    if !out.ok || !result["error"].is_null() {
+        let msg = match out.error_detail() {
+            Some(detail) => format!("无法获取当前账号的隧道列表：{detail}"),
+            None => "无法获取当前账号的隧道列表".into(),
+        };
+        return Err(Error::bad(msg));
+    }
+    if let Some(list) = result["tunnels"].as_array() {
+        return Ok(list.clone());
+    }
+    // Brand-new accounts with zero tunnels return `{"warning":"No tunnels found."}` with exit 0.
+    if result.is_object()
+        || out.stdout.trim().is_empty()
+        || out.stdout.to_ascii_lowercase().contains("no tunnels found")
+    {
+        return Ok(vec![]);
+    }
+    Err(Error::bad("无法获取当前账号的隧道列表"))
 }
 impl Tunnel {
     pub fn new(port: u16, dir: PathBuf) -> Result<Self> {
@@ -605,11 +671,7 @@ impl Tunnel {
         let label = format!("agy-up-p{}", self.port);
         let saved = storage::read_json(&self.dir.join(TUNNEL))?.unwrap_or_default();
         let out = self.output(path, op, &["list", "-j"], 15).await?;
-        let result = out.json();
-        let list = result["tunnels"]
-            .as_array()
-            .filter(|_| out.ok)
-            .ok_or_else(|| Error::bad("无法获取当前账号的隧道列表"))?;
+        let list = parse_tunnel_list(&out)?;
         // A public ID can be readable after an account switch. Only use IDs
         // enumerated for the current account, with an exact port-specific label.
         let mut candidates: Vec<_> = list
@@ -664,7 +726,10 @@ impl Tunnel {
             let id = v["tunnel"]["tunnelId"]
                 .as_str()
                 .filter(|id| created.ok && !id.is_empty())
-                .ok_or_else(|| Error::bad("创建固定公网隧道失败"))?;
+                .ok_or_else(|| match created.error_detail() {
+                    Some(detail) => Error::bad(format!("创建固定公网隧道失败：{detail}")),
+                    None => Error::bad("创建固定公网隧道失败"),
+                })?;
             let port = self
                 .output(
                     path,
@@ -687,7 +752,10 @@ impl Tunnel {
                 )
                 .await?;
             if !port.ok {
-                return Err(Error::bad("配置隧道端口失败"));
+                return Err(match port.error_detail() {
+                    Some(detail) => Error::bad(format!("配置隧道端口失败：{detail}")),
+                    None => Error::bad("配置隧道端口失败"),
+                });
             }
             self.show(path, op, id)
                 .await?
