@@ -11,28 +11,23 @@ function statusLabel(status: string): string {
 }
 
 export function AgentPanel({ snapshot, call }: PanelProps) {
-  const [cwdDraft, setCwdDraft] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const agyState = snapshot?.agy;
   const isAgyConnected = connected(agyState?.status);
-  const isAgyBusy = agyState?.status === 'busy';
-  const cwd = cwdDraft ?? agyState?.cwd ?? '';
 
-  async function changeConnection(command: 'connect_agy' | 'disconnect_agy' | 'new_session') {
+  async function changeConnection(command: 'connect_agy' | 'disconnect_agy') {
     if (connecting || agyState?.status === 'connecting') return;
     setConnecting(true);
     const disconnect = command === 'disconnect_agy';
-    const notice = disconnect ? '已断开 Antigravity' : command === 'new_session'
-      ? '已切换目录并新建会话' : 'Antigravity 已启动，手机可直接扫码对话';
-    const next = await call(command, disconnect ? undefined : { cwd: cwd.trim() || null }, notice);
-    if (next && !disconnect) setCwdDraft(current => current === cwdDraft ? null : current);
+    const notice = disconnect ? '已断开 Antigravity' : 'Antigravity 已启动，手机可直接扫码对话';
+    await call(command, undefined, notice);
     setConnecting(false);
   }
 
   return (
     <div className="flex-1 flex flex-col gap-4 min-w-0">
       <section className="rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col gap-3">
-        <h2 className="text-xs font-semibold text-[#8C94A3] m-0">1. 启动本机智能体</h2>
+        <h2 className="text-xs font-semibold text-[#8C94A3] m-0">本机智能体</h2>
 
         {/* Antigravity */}
         <div
@@ -66,25 +61,6 @@ export function AgentPanel({ snapshot, call }: PanelProps) {
                 : '连接 Antigravity'}
           </button>
         </div>
-      </section>
-
-      {/* Working Directory */}
-      <section className="rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col gap-2.5">
-        <h2 className="text-xs font-semibold text-[#8C94A3] m-0">2. 工作目录</h2>
-        <input
-          value={cwd}
-          onChange={e => setCwdDraft(e.target.value)}
-          placeholder="输入项目或工作目录路径"
-          className="w-full rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] px-3 py-2 text-xs font-mono text-[#1F2329] outline-none focus:border-[#2563EB]"
-        />
-        <button
-          type="button"
-          disabled={!snapshot || isAgyBusy || connecting || agyState?.status === 'connecting'}
-          onClick={() => void changeConnection(isAgyConnected ? 'new_session' : 'connect_agy')}
-          className="w-full rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-2 text-xs font-medium text-[#1F2329] hover:bg-[#EBEEF4] cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-        >
-          {isAgyConnected ? '切换目录并新建会话' : '以此目录连接 Antigravity'}
-        </button>
       </section>
 
       {/* Pending Approvals */}

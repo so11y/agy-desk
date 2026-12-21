@@ -1,6 +1,6 @@
 [package]
 name = "agy-desk"
-version = "0.2.1"
+version = "0.2.2"
 description = "Agy Desk - Antigravity remote gateway & desktop console"
 authors = ["so11y"]
 edition = "2021"

@@ -33,16 +33,16 @@ async function start() {
   });
   await act(async () => { render(<DesktopApp />); });
   return {
-    qr, input: screen.getByRole('textbox'),
+    qr,
     send: (payload: DesktopSnapshot) => act(() => publish({ payload })),
     finish: (next: DesktopSnapshot) => act(async () => submit(next)),
   };
 }
 
 it('ignores obsolete snapshots and late QR responses and hides the previous code immediately', async () => {
-  const { qr, input, send } = await start();
+  const { qr, send } = await start();
   send(snapshot(1));
-  expect(input).toHaveValue('cwd2');
+  expect(screen.getByText('url2')).toBeInTheDocument();
   expect(qr).toHaveLength(1);
   send(snapshot(3));
   await act(async () => qr[1]('new'));
@@ -52,18 +52,16 @@ it('ignores obsolete snapshots and late QR responses and hides the previous code
   expect(screen.queryByAltText('配对二维码')).toBeNull();
 });
 
-it('preserves a directory edited during submission and clears only an unchanged draft', async () => {
-  const { input, send, finish } = await start();
-  const change = (value: string) => fireEvent.change(input, { target: { value } });
-  change('one');
-  fireEvent.click(screen.getByText('切换目录并新建会话'));
-  change('two');
-  await finish(snapshot(3));
-  send(snapshot(4));
-  expect(input).toHaveValue('two');
-  fireEvent.click(screen.getByText('切换目录并新建会话'));
-  await finish(snapshot(5));
-  expect(input).toHaveValue('cwd5');
+it('toggles Antigravity connection directly without a working-directory card', async () => {
+  const { finish } = await start();
+  expect(screen.queryByRole('textbox')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '断开 Antigravity' }));
+  expect(mocks.invoke).toHaveBeenCalledWith('disconnect_agy', undefined);
+  const disconnected = snapshot(3);
+  disconnected.agy.status = 'disconnected';
+  await finish(disconnected);
+  fireEvent.click(screen.getByRole('button', { name: '连接 Antigravity' }));
+  expect(mocks.invoke).toHaveBeenCalledWith('connect_agy', undefined);
 });
 
 it('reports failed device code copy independently from opening the login page', async () => {

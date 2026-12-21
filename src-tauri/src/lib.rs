@@ -234,27 +234,16 @@ async fn get_qr_data_url(state: Desktop<'_>) -> std::result::Result<String, Stri
     Ok(tunnel::qr_data_url(&state.tunnel.pairing_url())?)
 }
 #[tauri::command]
-async fn connect_agy(state: Desktop<'_>, cwd: Option<String>) -> CommandResult {
+async fn connect_agy(state: Desktop<'_>) -> CommandResult {
     state
         .hub
-        .change(Change::Connect(
-            state.discover(true).agy,
-            cwd.unwrap_or_default(),
-        ))
+        .change(Change::Connect(state.discover(true).agy, String::new()))
         .await?;
     Ok(state.snapshot(true))
 }
 #[tauri::command]
 fn disconnect_agy(state: Desktop<'_>) -> CommandResult {
     state.hub.disconnect()?;
-    Ok(state.snapshot(true))
-}
-#[tauri::command]
-async fn new_session(state: Desktop<'_>, cwd: Option<String>) -> CommandResult {
-    state
-        .hub
-        .change(Change::New(cwd.unwrap_or_default()))
-        .await?;
     Ok(state.snapshot(true))
 }
 #[tauri::command]
@@ -372,7 +361,6 @@ pub fn run() {
             get_qr_data_url,
             connect_agy,
             disconnect_agy,
-            new_session,
             resolve_permission,
             rotate_pairing,
             start_devtunnel,
