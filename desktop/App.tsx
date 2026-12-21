@@ -412,7 +412,7 @@ function App() {
           {/* Left Column: Agents + Workspace */}
           <View class="flex-1 flex-col gap-4">
             {/* Agents Card */}
-            <View class="flex-1 rounded-2xl bg-white border border-[#E6E8EE] p-4 flex-col justify-between gap-3">
+            <View class="flex-1 rounded-2xl bg-white border border-[#E6E8EE] p-4 flex-col gap-3">
               <Text class="text-xs font-semibold text-[#8C94A3]">
                 1. 启动本机智能体
               </Text>
