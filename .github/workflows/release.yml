@@ -30,7 +30,8 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          save-if: "true"
+          shared-key: windows-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cache Tauri Windows bundler tools (NSIS)
         uses: actions/cache@v4
