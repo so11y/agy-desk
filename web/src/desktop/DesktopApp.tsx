@@ -174,7 +174,6 @@ export function DesktopApp() {
   }, [applySnapshot]);
 
   const agyAgent = snapshot?.agents.find(a => a.id === 'agy') ?? null;
-  const codexAgent = snapshot?.agents.find(a => a.id === 'codex') ?? null;
   const agyState = snapshot?.agy ?? null;
   const tunnelState = snapshot?.tunnel ?? null;
   const isAgyConnected = agyState?.status === 'connected' || agyState?.status === 'busy';
@@ -344,7 +343,7 @@ export function DesktopApp() {
         <div className="flex gap-5 items-stretch min-h-full">
           {/* Left Column */}
           <div className="flex-1 flex flex-col gap-4 min-w-0">
-            <section className="flex-1 rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col gap-3">
+            <section className="rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col gap-3">
               <h2 className="text-xs font-semibold text-[#8C94A3] m-0">1. 启动本机智能体</h2>
 
               {/* Antigravity */}
@@ -354,7 +353,7 @@ export function DesktopApp() {
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-[#1F2329]">Antigravity (agy)</span>
+                  <span className="text-sm font-semibold text-[#1F2329]">Antigravity</span>
                   <span className={`text-xs ${isAgyConnected ? 'font-medium text-[#059669]' : 'text-[#8C94A3]'}`}>
                     {statusLabel(agyState?.status ?? 'disconnected')}
                   </span>
@@ -377,24 +376,6 @@ export function DesktopApp() {
                     : agyState?.status === 'connecting'
                       ? '正在启动 agy acp...'
                       : '连接 Antigravity'}
-                </button>
-              </div>
-
-              {/* Codex (Disabled) */}
-              <div className="rounded-xl bg-[#F8F9FB] border border-[#E6E8EE] p-3.5 flex flex-col gap-2 opacity-60">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-[#1F2329]">Codex (codex)</span>
-                  <span className="text-xs text-[#8C94A3]">暂未启用</span>
-                </div>
-                <div className="text-xs text-[#8C94A3] break-all font-mono">
-                  {codexAgent?.path ?? '未检测到 codex.exe'}
-                </div>
-                <button
-                  type="button"
-                  disabled
-                  className="w-full rounded-xl bg-[#EEF0F4] border border-[#E6E8EE] px-4 py-2 text-xs text-[#8C94A3] cursor-not-allowed"
-                >
-                  连接 Codex（暂未启用）
                 </button>
               </div>
             </section>
@@ -454,7 +435,7 @@ export function DesktopApp() {
           <aside className="w-[340px] shrink-0 rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col justify-between gap-3.5">
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-[#8C94A3]">手机扫码连接（网页版对话）</span>
+                <span className="text-xs font-semibold text-[#8C94A3]">手机扫码连接</span>
                 <span className="text-xs text-[#2563EB]">{tunnelState?.publicUrl ? '公网隧道' : '局域网'}</span>
               </div>
 
