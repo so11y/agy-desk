@@ -1,4 +1,5 @@
 import { CheckCircle2, ChevronDown, ChevronRight, Circle, ListChecks, LoaderCircle } from 'lucide-react';
+import { Thumbnail } from './ImageLightbox';
 import { formatDuration } from '../lib/time';
 import type { PlanBlock, ThoughtBlock, ToolBlock } from '../types/gateway';
 
@@ -111,7 +112,10 @@ export function StepBlock({ block, streaming }: { block: ThoughtBlock | ToolBloc
       </div>}
       {block.inputPreview && <div><div className="tool-sublabel">输入参数</div><pre className="tool-pre">{block.inputPreview}</pre></div>}
       {block.outputPreview && <div><div className="tool-sublabel">执行输出</div><pre className="tool-pre">{block.outputPreview}</pre></div>}
-      {!block.locations?.length && !block.inputPreview && !block.outputPreview &&
+      {!!block.images?.length && <div className="tool-images">
+        {block.images.map((image, i) => <Thumbnail key={image.id + '-' + i} {...image} />)}
+      </div>}
+      {!block.images?.length && !block.locations?.length && !block.inputPreview && !block.outputPreview &&
         <div className="muted">{running ? '正在执行中…' : '无详细输出'}</div>}
     </div>
   </details>;

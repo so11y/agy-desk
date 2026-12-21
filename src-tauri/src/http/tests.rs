@@ -419,3 +419,40 @@ fn concurrent_desktop_and_web_snapshots_follow_sample_order() {
         .windows(2)
         .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1));
 }
+
+#[tokio::test]
+async fn media_requires_current_pairing_and_registered_id() {
+    let f = Fixture::new();
+    let image = f
+        .state
+        .attachments
+        .register_image(&json!({"data":"R0lGODlh","name":"测试.gif"}))
+        .unwrap();
+    let path = image["url"].as_str().unwrap();
+    let get = |p| {
+        f.get(p)
+            .header(COOKIE, format!("agy_desk_token={}", f.token))
+    };
+    assert_eq!(f.call(f.get(path), "").await.status(), 401);
+    for unknown in ["/api/media/unknown", "/api/media/..%2Fsecret.png"] {
+        assert_eq!(f.call(get(unknown), "").await.status(), 404);
+    }
+    let response = f.call(get(path), "").await;
+    assert_eq!(response.status(), 200);
+    assert!(!response.headers().contains_key(CONTENT_DISPOSITION));
+    assert_eq!(response.headers()[CONTENT_TYPE], "image/gif");
+    assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
+    assert_eq!(response.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
+    assert_eq!(
+        response.into_body().collect().await.unwrap().to_bytes(),
+        &b"GIF89a"[..]
+    );
+    let download = format!("{path}?other=2&download=1");
+    let r = f.call(get(&download), "").await;
+    assert!(r.headers()[CONTENT_DISPOSITION]
+        .to_str()
+        .unwrap()
+        .starts_with("attachment; filename=\"image.gif\"; filename*=UTF-8''%E6%B5%8B"));
+    f.state.rotate().unwrap();
+    assert_eq!(f.call(get(path), "").await.status(), 401);
+}

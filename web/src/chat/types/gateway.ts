@@ -13,9 +13,23 @@ export interface Attachment {
   kind: 'image' | 'audio' | 'pdf' | 'text' | 'file';
   mimeType: string;
   size: number;
+  previewUrl?: string;
 }
 
-export interface TextBlock { id: string; type: 'text'; text: string }
+export interface TextBlock {
+  id: string;
+  type: 'text';
+  text: string;
+  media?: Record<string, { url: string; name?: string }>;
+}
+export interface ImageBlock {
+  id: string;
+  type: 'image';
+  url: string;
+  alt?: string;
+  name?: string;
+  mimeType?: string;
+}
 interface TimedBlock { id: string; startedAt?: number; finishedAt?: number }
 export interface ThoughtBlock extends TimedBlock { type: 'thought'; text: string }
 export interface ToolBlock extends TimedBlock {
@@ -27,13 +41,14 @@ export interface ToolBlock extends TimedBlock {
   locations?: string[];
   inputPreview?: string;
   outputPreview?: string;
+  images?: Omit<ImageBlock, 'type'>[];
 }
 export interface PlanBlock {
   id: string;
   type: 'plan';
   entries: { content: string; status: string }[];
 }
-export type Block = TextBlock | ThoughtBlock | ToolBlock | PlanBlock;
+export type Block = TextBlock | ImageBlock | ThoughtBlock | ToolBlock | PlanBlock;
 export interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -54,7 +69,7 @@ export interface QueueItem {
   attachments: Attachment[];
 }
 export interface Session { sessionId: string; cwd: string; title: string; updatedAt: string }
-export interface Project { name: string; cwd: string; active: boolean; sessions: Session[] }
+export interface Project { name: string; cwd: string; active: boolean; pinned?: boolean; sessions: Session[] }
 export interface ConfigOption {
   id: string;
   name: string;
@@ -65,6 +80,7 @@ export interface AgentState extends AgentSummary {
   sessionId: string | null;
   activeTurnId: string | null;
   sessionTitle: string;
+  branch?: string | null;
   promptCapabilities: PromptCapabilities;
   approvalPolicy: Policy;
   defaultApprovalPolicy: Policy;
@@ -78,4 +94,12 @@ export interface Snapshot {
   instanceId: string;
   revision: number;
   agy: AgentState;
+}
+
+export function workspaceLabel(cwd?: string, projects?: Project[]): string {
+  const active = projects?.find(p => p.active)?.name;
+  if (active) return active;
+  if (!cwd) return '';
+  const parts = cwd.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] || cwd;
 }

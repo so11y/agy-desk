@@ -191,6 +191,15 @@ impl AppState {
             let state = self.clone();
             if let Err(err) = tokio::task::spawn_blocking(move || {
                 state.hub.refresh_account();
+                if let Some(home) = dirs::home_dir() {
+                    let roaming = std::env::var_os("APPDATA")
+                        .map(PathBuf::from)
+                        .or_else(dirs::config_dir);
+                    state.hub.sync_projects(discovery::app_workspace_projects(
+                        &home,
+                        roaming.as_deref(),
+                    ));
+                }
                 state.discover(true);
                 state.changes.send_replace("discovery");
                 state.attachments.lock().sweep();
@@ -296,9 +305,14 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
     listener.set_nonblocking(true)?;
     let home = dirs::home_dir().ok_or("无法定位用户目录")?;
+    let roaming = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .or_else(dirs::config_dir);
+    let app_projects = discovery::app_workspace_projects(&home, roaming.as_deref());
     let cwd = std::env::var("AGY_DESK_CWD")
         .ok()
         .filter(|s| !s.is_empty())
+        .or_else(|| app_projects.first().cloned())
         .unwrap_or_else(|| home.to_string_lossy().into_owned());
     let local = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -311,6 +325,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         local.join("AgyDesk/attachments"),
         cwd,
     )?;
+    state.hub.sync_projects(app_projects);
     app.manage(state.clone());
     let window = app.handle().clone();
     tauri::async_runtime::spawn(state.clone().events(move |snapshot| {

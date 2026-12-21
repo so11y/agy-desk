@@ -142,3 +142,54 @@ it('ends unfinished tool animations only when the reply ends', () => {
   expect(screen.getByText('已中断 · build')).not.toHaveClass('shimmer-text');
   expect(screen.queryByText(/正在执行/)).toBeNull();
 });
+
+it('only emits mapped same-origin image sources, while preserving file references', () => {
+  const file = 'file:///C:/a%20b.png';
+  const media = { [file]: { url: '/api/media/a-1', name: 'a b.png' } };
+  const text = '![图](' + file + ') [文档](' + file + ') ' + file + '.';
+  const dom = new DOMParser().parseFromString(renderMarkdown(text, media), 'text/html');
+  expect(dom.querySelectorAll('.md-image-btn img[src="/api/media/a-1"][loading="lazy"]')).toHaveLength(3);
+  expect(dom.querySelectorAll('.md-file-ref')).toHaveLength(2);
+  for (const url of ['https://example.com/x', '//example.com/x', 'data:image/svg+xml,x',
+    'javascript:alert(1)', '/api/media/../x', '/api/media/a?b', '/api/media/a" onerror="x']) {
+    const html = renderMarkdown(text + '\n\n<img src="' + url + '">', { [file]: { url } });
+    expect(html).not.toContain('<img');
+    expect(html).toContain('图');
+  }
+  expect(renderMarkdown('![alt](https://example.com/a.png)')).not.toContain('<img');
+  expect(renderMarkdown('![alt](<C:/a b.png>)', { 'C:/a b.png': media[file] })).toContain('/api/media/a-1');
+});
+
+it('opens user, agent, markdown and tool thumbnails and saves or closes the original', () => {
+  const file = 'file:///C:/map.png';
+  publish(snapshot(1, { messages: [
+    { ...base, id: 'u', role: 'user', attachments: [
+      { ...attachment, kind: 'image', name: 'user.png', previewUrl: '/api/media/u' }, { ...attachment, id: 'f', name: 'notes.txt' },
+    ] },
+    { ...base, blocks: [
+      { id: 'a', type: 'image', url: '/api/media/a', name: 'agent.png' },
+      { id: 'x', type: 'image', url: 'https://example.org/a.png' },
+      { id: 'm', type: 'text', text: '![map](' + file + ')', media: { [file]: { url: '/api/media/m', name: 'map.png' } } },
+      { id: 't', type: 'tool', kind: 'read', status: 'completed', images: [{ id: 't1', url: '/api/media/t', name: 'tool.png' }] },
+    ] },
+  ] }));
+  const { container } = render(<Timeline />);
+  expect(screen.getByText('notes.txt')).toBeInTheDocument();
+  expect(container.querySelectorAll('.md-image')).toHaveLength(4);
+  fireEvent.click(container.querySelector('summary')!);
+  for (const [alt, id] of [['user.png', 'u'], ['agent.png', 'a'], ['map', 'm'], ['tool.png', 't']]) {
+    fireEvent.click(screen.getByAltText(alt));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.querySelector('img')).toHaveAttribute('src', '/api/media/' + id);
+    const download = screen.getByLabelText('下载原图');
+    expect(download).toHaveAttribute('download');
+    expect(download).toHaveAttribute('href', '/api/media/' + id + '?download=1');
+    if (id === 'u') fireEvent.keyDown(document, { key: 'Escape' });
+    else if (id === 'a') fireEvent.click(dialog);
+    else fireEvent.click(screen.getByLabelText('关闭预览'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  }
+  fireEvent.click(screen.getByAltText('agent.png'));
+  act(() => useGateway.getState().requirePairing());
+  expect(screen.queryByRole('dialog')).toBeNull();
+});

@@ -1,8 +1,10 @@
+use serde_json::Value;
 use std::{
     env,
     ffi::OsString,
     path::{Path, PathBuf},
 };
+use url::Url;
 
 pub fn child_environment() -> impl Iterator<Item = (OsString, OsString)> {
     env::vars_os().filter(|(key, _)| {
@@ -77,6 +79,185 @@ impl Discovery {
         });
         Self { agy, devtunnel }
     }
+}
+
+pub fn app_workspace_projects(home: &Path, roaming: Option<&Path>) -> Vec<String> {
+    let projects_dir = home.join(".gemini").join("config").join("projects");
+    let mut preferred = Vec::new();
+    if let Some(storage) = roaming.map(|r| r.join("Antigravity").join("app_storage.json")) {
+        if let Ok(raw) = std::fs::read_to_string(&storage) {
+            if let Ok(data) = serde_json::from_str::<Value>(&raw) {
+                for key in ["new-convo-last-selected-project", "lastCreatedProjectId"] {
+                    if let Some(id) = data[key].as_str().filter(|s| {
+                        !s.is_empty()
+                            && s.chars()
+                                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    }) {
+                        preferred.push(id.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    let mut dirs = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_dir = |dir: String| {
+        let key = if cfg!(windows) {
+            dir.to_lowercase()
+        } else {
+            dir.clone()
+        };
+        if seen.insert(key) {
+            dirs.push(dir);
+        }
+    };
+    for id in &preferred {
+        if let Some(dir) = read_project_dir(&projects_dir.join(format!("{id}.json"))) {
+            push_dir(dir);
+        }
+    }
+    if let Ok(entries) = std::fs::read_dir(&projects_dir) {
+        let mut extras: Vec<String> = entries
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .filter_map(|e| read_project_dir(&e.path()))
+            .collect();
+        extras.sort_by_key(|p| {
+            Path::new(p)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(p)
+                .to_lowercase()
+        });
+        for dir in extras {
+            push_dir(dir);
+        }
+    }
+    dirs
+}
+
+fn read_project_dir(path: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let proj: Value = serde_json::from_str(&raw).ok()?;
+    if proj.get("sidecar").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    if proj["name"]
+        .as_str()
+        .is_some_and(|n| n.starts_with("antigravity-temp-"))
+    {
+        return None;
+    }
+    let resources = proj["projectResources"]["resources"].as_array()?;
+    for item in resources {
+        let Some(uri) = item["gitFolder"]["folderUri"]
+            .as_str()
+            .or_else(|| item["folderUri"].as_str())
+        else {
+            continue;
+        };
+        if let Some(dir) = folder_uri_to_dir(uri) {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+pub fn git_branch(dir: &Path) -> Option<String> {
+    let dot_git = dir.join(".git");
+    let head_path = if dot_git.is_dir() {
+        dot_git.join("HEAD")
+    } else if dot_git.is_file() {
+        let pointer = std::fs::read_to_string(&dot_git).ok()?;
+        let gitdir = pointer.trim().strip_prefix("gitdir:")?.trim();
+        let resolved = Path::new(gitdir);
+        let full = if resolved.is_absolute() {
+            resolved.to_path_buf()
+        } else {
+            dir.join(resolved)
+        };
+        full.join("HEAD")
+    } else {
+        return None;
+    };
+    let head = std::fs::read_to_string(head_path).ok()?;
+    let trimmed = head.trim();
+    if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
+        Some(branch.to_owned())
+    } else if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(trimmed[..7].to_owned())
+    } else {
+        None
+    }
+}
+
+fn folder_uri_to_dir(uri: &str) -> Option<String> {
+    let trimmed = uri.trim();
+    let parsed = Url::parse(trimmed).ok().and_then(|u| u.to_file_path().ok());
+    let candidate = if let Some(path) = parsed {
+        path
+    } else {
+        let rest = trimmed
+            .strip_prefix("file://")
+            .or_else(|| trimmed.strip_prefix("FILE://"))?;
+        let stripped = rest.strip_prefix('/').unwrap_or(rest);
+        let decoded = percent_encoding::percent_decode_str(stripped)
+            .decode_utf8()
+            .ok()?;
+        PathBuf::from(decoded.as_ref())
+    };
+    candidate
+        .is_dir()
+        .then(|| candidate.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn app_workspace_dir_reads_last_selected_project_folder() {
+    let tmp = crate::fixture();
+    let workspace = tmp.path().join("my-project");
+    let second = tmp.path().join("alpha-project");
+    std::fs::create_dir_all(workspace.join(".git")).unwrap();
+    std::fs::write(
+        workspace.join(".git").join("HEAD"),
+        "ref: refs/heads/main\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    let roaming = tmp.path().join("roaming");
+    std::fs::create_dir_all(roaming.join("Antigravity")).unwrap();
+    std::fs::write(
+        roaming.join("Antigravity").join("app_storage.json"),
+        serde_json::json!({"new-convo-last-selected-project": "proj-1"}).to_string(),
+    )
+    .unwrap();
+    let home = tmp.path().join("home");
+    let projects = home.join(".gemini").join("config").join("projects");
+    std::fs::create_dir_all(&projects).unwrap();
+    let uri1 = Url::from_file_path(&workspace).unwrap().to_string();
+    let uri2 = Url::from_file_path(&second).unwrap().to_string();
+    std::fs::write(
+        projects.join("proj-1.json"),
+        serde_json::json!({"name":"my-project","projectResources":{"resources":[{"gitFolder":{"folderUri":uri1}}]}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        projects.join("proj-2.json"),
+        serde_json::json!({"name":"alpha-project","projectResources":{"resources":[{"folderUri":uri2}]}})
+            .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        projects.join("sidecar.json"),
+        serde_json::json!({"name":"swarm/board","sidecar":{"sidecarId":"swarm/board"}}).to_string(),
+    )
+    .unwrap();
+    let list = app_workspace_projects(&home, Some(&roaming));
+    assert_eq!(list.len(), 2);
+    assert_eq!(PathBuf::from(&list[0]), workspace);
+    assert_eq!(PathBuf::from(&list[1]), second);
+    assert_eq!(git_branch(&workspace).as_deref(), Some("main"));
 }
 
 #[cfg(all(test, windows))]

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { useGateway } from './gatewayStore';
 
 type Sheet = 'model' | 'settings';
-type Popover = 'account' | 'approval' | 'attach';
+type Popover = 'account' | 'approval' | 'attach' | 'workspace';
 const storageKey = 'agyDesk.sidebarCollapsed';
 
 export function readCollapsed() {

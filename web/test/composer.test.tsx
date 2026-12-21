@@ -139,34 +139,15 @@ it('cancels automatic submission on timeout and ignores a late response, even af
   expect(requests[0].body).toMatchObject({ attachmentIds: ['retry'] });
 });
 
-it('rechecks the aggregate media limit after the server classifies unknown files', () => {
+it('allows multi-media batches over 8 MiB to submit so the backend can fall back to links', () => {
   const { pick, uploads, enter, requests } = composer();
-  pick(new File([new Uint8Array(8 * 1048576 + 1)], 'phone-photo'));
-  enter();
-  expect(screen.getByRole('status')).toBeInTheDocument();
-  uploads[0].reply(201, 'sniffed', 'image');
-  expect(screen.queryByRole('status')).toBeNull();
-  expect(screen.getByRole('alert')).toHaveTextContent('8 MiB');
-  expect(requests).toHaveLength(0);
-});
-
-it('rejects excess native media before submission and keeps the local error across snapshots', () => {
-  const { pick, enter, requests, uploads } = composer();
   const big = (type: string) => new File([new Uint8Array(5 * 1048576)], 'media', { type });
   pick(big('image/jpeg'), big('audio/wav'));
   enter();
-  expect(useComposer.getState().pendingSend).toBeNull();
-  expect(screen.getByRole('alert')).toHaveTextContent('8 MiB');
-  publish(snapshot(2));
-  expect(screen.getByRole('alert')).toHaveTextContent('8 MiB');
+  expect(screen.getByRole('status')).toBeInTheDocument();
   uploads[0].reply(201, 'img', 'image');
   uploads[1].reply(201, 'sound', 'audio');
-  enter();
-  expect(requests).toHaveLength(0);
-  fireEvent.click(screen.getByLabelText('关闭提示'));
   expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  publish(snapshot(3, { promptCapabilities: { image: true, audio: false, embeddedContext: true } }));
-  enter();
   expect(requests).toHaveLength(1);
 });
 

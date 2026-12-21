@@ -8,6 +8,7 @@ import { ApprovalMenu } from './ApprovalMenu';
 import { AttachButton, AttachmentTray, DropOverlay } from './AttachmentTray';
 import { ModelTrigger } from './ModelSheet';
 import { QueueTray } from './QueueTray';
+import { WorkspaceBar } from './WorkspaceBar';
 
 function PromptInput({ allowFiles }: { allowFiles: boolean }) {
   const input = useRef<HTMLTextAreaElement>(null);
@@ -59,18 +60,20 @@ export function Composer() {
   const status = useGateway(s => s.snapshot?.agy.status);
   const turnId = useGateway(s => s.snapshot?.agy.activeTurnId);
   const sessionId = useGateway(s => s.snapshot?.agy.sessionId);
+  const started = useGateway(s => (s.snapshot?.agy.messages.length ?? 0) > 0);
   const hasText = useComposer(s => !!s.text.trim());
   const count = useComposer(s => s.drafts.length);
   const failed = useComposer(s => s.drafts.some(hasFailed));
   const submitting = useComposer(s => !!s.submitting);
   const pending = useComposer(s => s.pendingSend);
   const enabled = online && connected(status) && !!sessionId && !submitting;
-  const allowFiles = enabled && count < 5;
+  const allowFiles = enabled && count < 20;
   const label = status === 'busy' ? '加入排队' : '发送';
   return <>
     <footer className="composer-shell">
       <QueueTray />
       <div className="composer-frame">
+        {!started && <WorkspaceBar />}
         <div className="composer-card">
           <AttachmentTray />
           {pending && <div className="pending-send flex items-center justify-between" role="status">

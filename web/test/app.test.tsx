@@ -148,6 +148,15 @@ it('keeps mode hidden and handles model, approval, permissions and archive actio
   fireEvent.click(screen.getByText('已归档 (1)'));
   fireEvent.click(screen.getByLabelText('取消归档'));
   expect(requests[4]).toMatchObject({ path: '/api/session/archive', body: { sessionId: 'archived', archived: false } });
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const moreButtons = screen.getAllByLabelText('更多操作');
+  fireEvent.click(moreButtons[0]);
+  fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
+  expect(requests).toHaveLength(5);
+  fireEvent.click(moreButtons[1]);
+  fireEvent.click(screen.getByRole('menuitem', { name: '删除' }));
+  expect(requests[5]).toMatchObject({ path: '/api/session/delete', body: { sessionId: 'archived' } });
+  confirm.mockRestore();
 });
 
 it('locks the mobile layout to the visual viewport when the keyboard opens', async () => {
@@ -192,4 +201,63 @@ it('shows only real connected tiers and dismisses model settings on session swit
   expect(screen.getByTitle('账号与订阅信息')).toHaveTextContent('Pro');
   sockets[0].sendSnapshot(snapshot(3, { status: 'disconnected', sessionId: null, tier: { name: 'Pro' } }));
   expect(screen.getByTitle('账号与订阅信息')).toHaveTextContent('账号');
+});
+
+it('groups Running/Idle sessions and switches workspaces from the composer bar', async () => {
+  const s1 = { sessionId: 'session', title: '正在运行任务', cwd: 'D:/code/fulate', updatedAt: '2026-12-21T06:00:00Z' };
+  const s2 = { sessionId: 'idle-1', title: '空闲会话', cwd: 'D:/code/other', updatedAt: '2026-12-21T05:00:00Z' };
+  const { requests, sockets } = await start(snapshot(1, {
+    status: 'busy',
+    activeTurnId: 'turn-1',
+    cwd: 'D:/code/fulate',
+    branch: 'main',
+    projects: [
+      { cwd: 'D:/code/fulate', name: 'fulate', active: true, pinned: true, sessions: [s1] },
+      { cwd: 'D:/code/other', name: 'other', active: false, pinned: true, sessions: [s2] },
+    ],
+  }));
+  const runningSection = screen.getByRole('region', { name: 'Running' });
+  const idleSection = screen.getByRole('region', { name: 'Idle' });
+  expect(within(runningSection).getByText('正在运行任务')).toBeInTheDocument();
+  expect(within(idleSection).getByText('空闲会话')).toBeInTheDocument();
+  expect(screen.getByText('main')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '新对话' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: '切换工作区' })).toBeDisabled();
+
+  sockets[0].sendSnapshot(snapshot(2, {
+    status: 'connected',
+    activeTurnId: null,
+    cwd: 'D:/code/fulate',
+    branch: 'main',
+    projects: [
+      { cwd: 'D:/code/fulate', name: 'fulate', active: true, pinned: true, sessions: [s1] },
+      { cwd: 'D:/code/other', name: 'other', active: false, pinned: true, sessions: [s2] },
+    ],
+  }));
+  expect(screen.queryByRole('region', { name: 'Running' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+  expect(requests[0]).toMatchObject({ path: '/api/session/new', body: { cwd: 'D:/code/fulate' } });
+  await requests[0].reply({ ok: true });
+
+  fireEvent.click(screen.getByRole('button', { name: '切换工作区' }));
+  const menu = screen.getByRole('menu', { name: '工作区列表' });
+  fireEvent.click(within(menu).getByRole('menuitem', { name: /other/ }));
+  expect(requests[1]).toMatchObject({ path: '/api/session/new', body: { cwd: 'D:/code/other' } });
+  await requests[1].reply({ ok: true });
+
+  fireEvent.click(screen.getByRole('button', { name: '切换工作区' }));
+  fireEvent.change(screen.getByLabelText('添加其他目录'), { target: { value: 'D:/code/new-app' } });
+  fireEvent.click(within(screen.getByRole('menu', { name: '工作区列表' })).getByRole('button', { name: '添加' }));
+  expect(requests[2]).toMatchObject({ path: '/api/projects/add', body: { cwd: 'D:/code/new-app', switchNow: true } });
+
+  sockets[0].sendSnapshot(snapshot(3, {
+    status: 'connected',
+    sessionTitle: 'Simple Greeting',
+    cwd: 'D:/code/fulate',
+    branch: 'main',
+    projects: [{ cwd: 'D:/code/fulate', name: 'fulate', active: true, pinned: true, sessions: [s1] }],
+    messages: [{ id: 'm1', role: 'user', text: 'hi', blocks: [], createdAt: 1 }],
+  }));
+  expect(screen.queryByRole('button', { name: '切换工作区' })).toBeNull();
+  expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('fulate/Simple Greeting');
 });

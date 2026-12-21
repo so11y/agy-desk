@@ -1,7 +1,7 @@
 import { PanelLeft, X } from 'lucide-react';
 import { useGateway } from '../stores/gatewayStore';
 import { sidebarExpanded, useUi } from '../stores/uiStore';
-import { connected } from '../types/gateway';
+import { connected, workspaceLabel } from '../types/gateway';
 
 function ErrorBanner() {
   const online = useGateway(s => s.online);
@@ -22,7 +22,12 @@ export function Topbar() {
   const account = useGateway(s => s.snapshot?.agy.account);
   const tier = useGateway(s => s.snapshot?.agy.tier?.name);
   const title = useGateway(s => s.snapshot?.agy.sessionTitle);
+  const cwd = useGateway(s => s.snapshot?.agy.cwd);
+  const projects = useGateway(s => s.snapshot?.agy.projects);
+  const started = useGateway(s => (s.snapshot?.agy.messages.length ?? 0) > 0);
   const ready = useGateway(s => connected(s.snapshot?.agy.status));
+  const workspace = ready && started ? workspaceLabel(cwd, projects) : '';
+  const heading = ready ? title || '新对话' : 'Agy Desk';
   const shortTier = ['Ultra', 'Pro', 'Enterprise', 'Team', 'Free'].find(t => tier?.toLowerCase().includes(t.toLowerCase()));
   return <>
     <header className="topbar">
@@ -32,7 +37,13 @@ export function Topbar() {
             document.getElementById('promptInput')?.blur();
             useUi.getState().toggleSidebar();
           }}><PanelLeft size={19} /></button>
-        <h1 className="chat-title">{ready ? title || '新对话' : 'Agy Desk'}</h1>
+        <h1 className="chat-title" title={workspace ? `${workspace} / ${heading}` : heading}>
+          {workspace && <>
+            <span className="chat-title-workspace">{workspace}</span>
+            <span className="chat-title-sep" aria-hidden="true">/</span>
+          </>}
+          <span className="chat-title-text">{heading}</span>
+        </h1>
       </div>
       <button className={online ? 'pro-pill' : 'pro-pill offline'} data-popover
         title="账号与订阅信息" aria-controls="accountPopover" aria-expanded={open}

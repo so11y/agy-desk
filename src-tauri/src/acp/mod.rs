@@ -22,6 +22,7 @@ use types::*;
 
 const PROJECTS: &str = "agy-desk-projects.json";
 const ARCHIVED: &str = "agy-desk-archived.json";
+const DELETED: &str = "agy-desk-deleted.json";
 const SETTINGS: &str = "agy-desk-settings.json";
 
 #[derive(Clone)]
@@ -73,8 +74,10 @@ struct Inner {
     dir: PathBuf,
     default_cwd: String,
     cwd: String,
+    branch: Option<String>,
     projects: Vec<String>,
     archived: HashSet<String>,
+    deleted: HashSet<String>,
     default_policy: String,
     policy: String,
     status: &'static str,
@@ -120,10 +123,21 @@ impl Hub {
             .map(|p| normalized(p))
             .filter(|p| Path::new(p).is_dir() && seen.insert(key(p)))
             .collect();
-        if projects.is_empty() {
-            projects.push(default_cwd.clone())
+        if !default_cwd.is_empty()
+            && Path::new(&default_cwd).is_dir()
+            && seen.insert(key(&default_cwd))
+        {
+            projects.insert(0, default_cwd.clone());
+        } else if projects.is_empty() {
+            projects.push(default_cwd.clone());
         }
+        let initial_cwd = if !default_cwd.is_empty() && Path::new(&default_cwd).is_dir() {
+            default_cwd.clone()
+        } else {
+            projects[0].clone()
+        };
         let archived = read_strings(ARCHIVED)?.into_iter().collect();
+        let deleted = read_strings(DELETED)?.into_iter().collect();
         let settings = storage::read_json(&dir.join(SETTINGS))?;
         let policy = match settings
             .as_ref()
@@ -134,14 +148,17 @@ impl Hub {
             _ => return Err(Error::bad("默认审批配置无效")),
         };
         let account = oauth::profile(&dir);
+        let branch = crate::discovery::git_branch(Path::new(&initial_cwd));
         Ok(Self(Arc::new(Mutex::new(Inner {
             changes,
             attachments,
             dir,
             default_cwd,
-            cwd: projects[0].clone(),
+            cwd: initial_cwd,
+            branch,
             projects,
             archived,
+            deleted,
             default_policy: policy.into(),
             policy: policy.into(),
             status: "disconnected",
@@ -175,15 +192,43 @@ impl Hub {
             "cwd":s.cwd,"pendingPermissions":pending})
     }
     pub fn refresh_account(&self) {
-        let (dir, generation) = {
+        let (dir, cwd, generation) = {
             let s = self.lock();
-            (s.dir.clone(), s.generation)
+            (s.dir.clone(), s.cwd.clone(), s.generation)
         };
         let account = oauth::profile(&dir);
+        let branch = crate::discovery::git_branch(Path::new(&cwd));
         let mut s = self.lock();
-        if generation == s.generation && s.account != account {
-            s.account = account;
-            s.notify("account");
+        if generation == s.generation {
+            let mut changed = false;
+            if s.account != account {
+                s.account = account;
+                changed = true;
+            }
+            if s.cwd == cwd && s.branch != branch {
+                s.branch = branch;
+                changed = true;
+            }
+            if changed {
+                s.notify("account");
+            }
+        }
+    }
+    pub fn sync_projects(&self, dirs: Vec<String>) {
+        let mut s = self.lock();
+        let mut changed = false;
+        for dir in dirs {
+            let norm = normalized(&dir);
+            if norm.is_empty() || !Path::new(&norm).is_dir() {
+                continue;
+            }
+            if !s.projects.iter().any(|p| key(p) == key(&norm)) {
+                s.projects.push(norm);
+                changed = true;
+            }
+        }
+        if changed {
+            s.notify("projects_changed");
         }
     }
     pub fn connected(&self) -> bool {
@@ -245,6 +290,44 @@ impl Hub {
         storage::save_json(&s.dir.join(ARCHIVED), &json!(ids))?;
         s.archived = ids;
         s.notify("sessions");
+        Ok(())
+    }
+    pub async fn delete_session(&self, session: &str) -> Result<()> {
+        if uuid::Uuid::parse_str(session).is_err() {
+            return Err(Error::bad("无效的会话 ID"));
+        }
+        let dir = {
+            let mut s = self.lock();
+            if s.transitioning {
+                return Err(Error::conflict("正在切换会话，请稍候"));
+            }
+            if s.turn.is_some() && s.session.as_deref() == Some(session) {
+                return Err(Error::conflict("正在运行的会话暂不可删除"));
+            }
+            let mut deleted = s.deleted.clone();
+            deleted.insert(session.into());
+            storage::save_json(&s.dir.join(DELETED), &json!(deleted))?;
+            if s.archived.contains(session) {
+                let mut archived = s.archived.clone();
+                archived.remove(session);
+                storage::save_json(&s.dir.join(ARCHIVED), &json!(archived))?;
+                s.archived = archived;
+            }
+            s.deleted = deleted;
+            s.sessions.retain(|v| v["sessionId"] != session);
+            if s.session.as_deref() == Some(session) {
+                s.attachments.lock().clear_drafts(session);
+                s.session = None;
+                s.history = SessionBuffer {
+                    title: "新对话".into(),
+                    ..Default::default()
+                };
+            }
+            s.notify("sessions");
+            s.dir.clone()
+        };
+        let id = session.to_owned();
+        let _ = tokio::task::spawn_blocking(move || remove_session_files(&dir, &id)).await;
         Ok(())
     }
     pub fn policy(&self, policy: &str, persist: bool) -> Result<()> {
@@ -338,9 +421,13 @@ impl Inner {
             groups.insert(key(path), group(path, true));
         }
         for item in &self.sessions {
+            let sid = string(&item["sessionId"], "");
+            if self.deleted.contains(sid) {
+                continue;
+            }
             let cwd = string(&item["cwd"], &self.cwd);
             let k = key(cwd);
-            if self.archived.contains(string(&item["sessionId"], "")) {
+            if self.archived.contains(sid) {
                 let mut a = item.clone();
                 a["projectName"] = label(cwd).into();
                 archived.push(a);
@@ -390,7 +477,7 @@ impl Inner {
         json!({"status":self.status,"error":self.error,
             "account":self.account,"tier":self.tier,
             "sessionId":self.session,"activeTurnId":self.turn.as_ref().map(|t|&t.id),
-            "sessionTitle":self.history.title,"cwd":self.cwd,"configOptions":self.history.options,
+            "sessionTitle":self.history.title,"cwd":self.cwd,"branch":self.branch,"configOptions":self.history.options,
             "promptCapabilities":{"image":pc["image"]==true,"audio":pc["audio"]==true,"embeddedContext":pc["embeddedContext"]==true},
             "approvalPolicy":self.policy,"defaultApprovalPolicy":self.default_policy,
             "queuedPrompts":queued,"projects":projects,"archivedSessions":archived,
@@ -494,7 +581,18 @@ impl Hub {
             let mut lines = BufReader::new(output).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 if let Ok(packet) = serde_json::from_str::<Value>(&line) {
-                    self.receive(generation, packet);
+                    if packet["method"] == "session/update" {
+                        let hub = self.clone();
+                        // Keep ordered updates, including local image I/O, off the runtime.
+                        if tokio::task::spawn_blocking(move || hub.receive(generation, packet))
+                            .await
+                            .is_err()
+                        {
+                            break;
+                        }
+                    } else {
+                        self.receive(generation, packet);
+                    }
                 }
             }
         };
@@ -546,15 +644,16 @@ impl Hub {
         let rpc_id = packet["id"].clone();
         match packet["method"].as_str() {
             Some("session/update") => {
+                let media = s.attachments.clone();
                 if let Some((session, stage)) = &mut s.replay {
                     if params["sessionId"] == *session {
-                        stage.update(&params["update"], true, false);
+                        stage.update(&params["update"], true, false, &media);
                     }
                 } else if s.session.is_some()
                     && params["sessionId"].as_str() == s.session.as_deref()
                 {
                     let busy = s.turn.is_some();
-                    if let Some(kind) = s.history.update(&params["update"], false, busy) {
+                    if let Some(kind) = s.history.update(&params["update"], false, busy, &media) {
                         s.notify(kind);
                     }
                 }
@@ -808,21 +907,46 @@ impl Hub {
                     .map(str::to_owned)
             })
             .ok_or_else(|| Error::bad("无效的会话 ID"))?;
-        let mut s = self.lock();
-        if s.generation != generation {
-            return Err(Error::conflict("连接已失效"));
-        }
-        if let Some(init) = init {
-            s.caps = init["agentCapabilities"].clone();
-        }
-        let mut stage = s.replay.take().map(|(_, stage)| stage).unwrap_or_default();
+        let (mut stage, dir, attachments) = {
+            let mut s = self.lock();
+            if s.generation != generation {
+                return Err(Error::conflict("连接已失效"));
+            }
+            if let Some(init) = init {
+                s.caps = init["agentCapabilities"].clone();
+            }
+            (
+                s.replay.take().map(|(_, stage)| stage).unwrap_or_default(),
+                s.dir.clone(),
+                s.attachments.clone(),
+            )
+        };
         if stage.title.is_empty() {
             stage.title = title;
         }
         if reply["configOptions"].is_array() {
             stage.options = normalize_options(&reply["configOptions"]);
         }
-        stage.trim_history();
+        let session_for_media = session.clone();
+        let cwd_for_branch = cwd.clone();
+        let is_load = method == "session/load";
+        let (stage, branch) = tokio::task::spawn_blocking(move || {
+            if is_load {
+                stage.hydrate_replayed_user_media(&dir, &session_for_media, &attachments);
+            }
+            for msg in &mut stage.messages {
+                msg.finish_media(&attachments);
+            }
+            stage.trim_history();
+            let branch = crate::discovery::git_branch(Path::new(&cwd_for_branch));
+            (stage, branch)
+        })
+        .await
+        .map_err(|_| Error::new(500, "加载会话媒体失败"))?;
+        let mut s = self.lock();
+        if s.generation != generation {
+            return Err(Error::conflict("连接已失效"));
+        }
         s.tier = reply["_meta"]["antigravity"]["tier"].clone();
         let pin_error = s.pin(&cwd).err();
         s.policy = s.default_policy.clone();
@@ -832,6 +956,7 @@ impl Hub {
         }
         s.history = stage;
         s.cwd = cwd;
+        s.branch = branch;
         s.session = Some(session);
         s.status = "connected";
         s.error = pin_error.map(|err| format!("已切换会话，但项目目录保存失败：{err}"));
@@ -1032,7 +1157,17 @@ impl Hub {
         let attachments = s.attachments.clone();
         tokio::spawn(async move {
             let result = hub.dispatch(&id, attachments, q).await;
-            hub.finish(&id, result);
+            let has_text = hub
+                .lock()
+                .history
+                .messages
+                .last()
+                .is_some_and(|m| !m.text.is_empty());
+            if has_text {
+                tokio::task::spawn_blocking(move || hub.finish(&id, result));
+            } else {
+                hub.finish(&id, result);
+            }
         });
     }
     async fn dispatch(&self, id: &str, attachments: Attachments, q: Queued) -> Result<Value> {
@@ -1054,6 +1189,10 @@ impl Hub {
                 return Ok(json!({"stopReason":"cancelled"}));
             };
             t.dispatched = true;
+            if t.files.iter().any(|f| f.kind == "image") {
+                s.history.publish_previews();
+                s.notify("update");
+            }
             let params = json!({"sessionId":s.session,"prompt":blocks});
             s.begin_rpc("session/prompt", params)?
         };
@@ -1067,7 +1206,9 @@ impl Hub {
         let t = s.turn.take().unwrap();
         s.attachments.lock().release(&t.files, t.dispatched);
         s.clear_permissions();
+        let media = s.attachments.clone();
         let msg = s.history.messages.last_mut().unwrap();
+        msg.finish_media(&media);
         msg.streaming = Some(false);
         msg.finish_thoughts();
         let failed = result.is_err();
@@ -1122,6 +1263,27 @@ impl Hub {
             task: None,
         });
         rx
+    }
+}
+
+fn remove_session_files(dir: &Path, id: &str) {
+    if storage::check_dir(dir).is_err() {
+        return;
+    }
+    let conv = dir.join("conversations");
+    if storage::check_dir(&conv).is_ok() {
+        for ext in [".db", ".db-wal", ".db-shm"] {
+            let _ = std::fs::remove_file(conv.join(format!("{id}{ext}")));
+        }
+    }
+    let ann = dir.join("annotations");
+    if storage::check_dir(&ann).is_ok() {
+        let _ = std::fs::remove_file(ann.join(format!("{id}.pbtxt")));
+    }
+    let brain = dir.join("brain");
+    let session_brain = brain.join(id);
+    if storage::check_dir(&brain).is_ok() && storage::check_dir(&session_brain).is_ok() {
+        let _ = std::fs::remove_dir_all(&session_brain);
     }
 }
 #[cfg(test)]

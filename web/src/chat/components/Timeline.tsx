@@ -2,11 +2,12 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { ArrowDown, Check, Copy } from 'lucide-react';
 import { action } from '../api/client';
 import { copyTextReliable } from '../../shared/clipboard';
-import { completedMarkdown, renderMarkdown } from '../lib/markdown';
+import { completedMarkdown, isMediaUrl, renderMarkdown } from '../lib/markdown';
 import { formatTime } from '../lib/time';
 import { useComposer } from '../stores/composerStore';
 import { reportError, useGateway } from '../stores/gatewayStore';
 import { connected, type Block, type Message, type TextBlock } from '../types/gateway';
+import { ImageLightbox, Thumbnail, type Preview } from './ImageLightbox';
 import { StepBlock } from './StepBlock';
 
 type Follow = () => void;
@@ -28,8 +29,8 @@ function Markdown({ block, streaming, follow }: { block: TextBlock; streaming: b
   }, [streaming]);
   // Completion bypasses the sampling interval, even if the last token arrived this frame.
   const complete = streaming ? null : block;
-  const html = useMemo(() => ({ __html: complete ? completedMarkdown(complete) : renderMarkdown(sample) }),
-    [complete, sample]);
+  const html = useMemo(() => ({ __html: complete ? completedMarkdown(complete) : renderMarkdown(sample, block.media) }),
+    [complete, sample, block.media]);
   useLayoutEffect(follow, [html, follow]);
   return <div className="msg-body" dangerouslySetInnerHTML={html} />;
 }
@@ -37,6 +38,7 @@ function Markdown({ block, streaming, follow }: { block: TextBlock; streaming: b
 const MessageBlock = memo(function MessageBlock({ block, streaming, follow }:
   { block: Block; streaming: boolean; follow: Follow }) {
   return block.type === 'text' ? <Markdown block={block} streaming={streaming} follow={follow} />
+    : block.type === 'image' ? <Thumbnail {...block} />
     : <StepBlock block={block} streaming={streaming} />;
 });
 
@@ -78,14 +80,14 @@ const MessageRow = memo(function MessageRow({ message, follow }: { message: Mess
   const user = message.role === 'user';
   const copy = message.text ? <CopyButton text={message.text} /> : null;
   return <article className={'msg ' + message.role}>
-    <div className="msg-bubble">
-      {user ? <>
-        <div className="message-attachments">
-          {message.attachments?.map(a => <span key={a.id} title={a.name}>{a.name}</span>)}
-        </div>
-        <div>{message.text}</div>
-      </> : <AssistantBody message={message} follow={follow} />}
-    </div>
+    {user ? <>
+      {!!message.attachments?.length && <div className="message-attachments">
+        {message.attachments.map(a => a.kind === 'image' && isMediaUrl(a.previewUrl)
+          ? <Thumbnail key={a.id} url={a.previewUrl} name={a.name} />
+          : <span key={a.id} title={a.name}>{a.name}</span>)}
+      </div>}
+      {message.text && <div className="msg-bubble">{message.text}</div>}
+    </> : <div className="msg-bubble"><AssistantBody message={message} follow={follow} /></div>}
     {!message.streaming && <div className="msg-meta">
       {!user && copy}<Timestamp createdAt={message.createdAt} />{user && copy}
     </div>}
@@ -123,6 +125,9 @@ export function Timeline() {
   const list = useGateway(s => s.snapshot?.agy.messages);
   const session = useGateway(s => s.snapshot?.agy.sessionId);
   const sentCount = useComposer(s => s.sentCount);
+  const [image, setImage] = useState<Preview | null>(null);
+  const close = useCallback(() => setImage(null), []);
+  useLayoutEffect(close, [session, close]);
   const [now, setNow] = useState(Date.now);
   const [showJump, setShowJump] = useState(false);
   const container = useRef<HTMLElement>(null);
@@ -163,7 +168,19 @@ export function Timeline() {
   }, []);
   return <div className="messages-wrap">
     <section id="messages" ref={container} className="messages" aria-label="对话消息"
-      onClick={e => void copyCode(e.target as HTMLElement)}
+      onLoadCapture={follow}
+      onClick={e => {
+        const target = e.target as HTMLElement;
+        const button = target.closest<HTMLButtonElement>('.md-image-btn');
+        const img = button?.querySelector<HTMLImageElement>('img.md-image');
+        const url = img?.getAttribute('src') ?? '';
+        if (img && isMediaUrl(url)) {
+          e.preventDefault();
+          setImage({ url, name: button?.title, alt: img.alt });
+        } else {
+          void copyCode(target);
+        }
+      }}
       onWheel={e => { if (e.deltaY < 0) sticky.current = false; }}
       onScroll={e => {
         const el = e.currentTarget;
@@ -179,6 +196,7 @@ export function Timeline() {
         </Clock>
       </div>
     </section>
+    {image && <ImageLightbox image={image} close={close} />}
     {showJump && <button type="button" className="scroll-bottom-btn" title="回到底部" aria-label="回到底部"
       onClick={jumpToBottom}><ArrowDown size={16} strokeWidth={2} aria-hidden="true" /></button>}
   </div>;

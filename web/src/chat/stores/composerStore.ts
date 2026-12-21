@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { action, api, ApiError } from '../api/client';
 import { upload, type UploadEvent } from '../api/uploads';
-import { connected, type Attachment, type PromptCapabilities } from '../types/gateway';
+import { connected, type Attachment } from '../types/gateway';
 import { reportError, useGateway } from './gatewayStore';
 
 const MiB = 1024 * 1024;
@@ -54,16 +54,6 @@ export function hasFailed(draft: Draft) {
   return draft.state === 'failed' || draft.state === 'expired';
 }
 
-function exceedsMediaLimit(drafts: Draft[], capabilities?: PromptCapabilities) {
-  // The server sniffs bytes. Prefer its classification once it is available.
-  const bytes = drafts.reduce((sum, { file, attachment }) => {
-    const kind = attachment?.kind ?? file.type.split('/')[0];
-    const native = (kind === 'image' && capabilities?.image) || (kind === 'audio' && capabilities?.audio);
-    return sum + (native ? file.size : 0);
-  }, 0);
-  return bytes > 8 * MiB;
-}
-
 export const useComposer = create<Composer>((set, get) => ({
   text: '', drafts: [], pendingSend: null, submitting: null, sentCount: 0,
   setText(text) { set({ text, pendingSend: null }); },
@@ -106,11 +96,6 @@ export const useComposer = create<Composer>((set, get) => ({
     if (!session || submitting || (!text.trim() && !drafts.length)) return;
     if (drafts.some(hasFailed)) {
       reportError('请重试或移除失败、过期的附件');
-      return;
-    }
-    if (exceedsMediaLimit(drafts, useGateway.getState().snapshot?.agy.promptCapabilities)) {
-      set({ pendingSend: null });
-      reportError('图片和音频合计不能超过 8 MiB，请压缩或移除附件');
       return;
     }
     const intent = { ...session, text, draftKeys: drafts.map(d => d.key) };

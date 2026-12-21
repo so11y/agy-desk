@@ -1,5 +1,5 @@
 use crate::{
-    attachments::{kind, safe_basename, Attachment},
+    attachments::{kind, safe_basename, Attachment, Attachments},
     clip, id, now,
 };
 use percent_encoding::percent_decode_str;
@@ -220,6 +220,11 @@ impl Message {
             thought_units: 0,
         }
     }
+    pub fn finish_media(&mut self, media: &Attachments) {
+        for block in self.blocks.iter_mut().filter(|b| b["type"] == "text") {
+            media.map_markdown(block);
+        }
+    }
     pub fn finish_thoughts(&mut self) {
         for b in &mut self.blocks {
             if b["type"] == "thought" && b["finishedAt"].is_null() {
@@ -282,7 +287,7 @@ impl Message {
             self.truncated = true
         }
     }
-    fn tool(&mut self, u: &Value) {
+    fn tool(&mut self, u: &Value, media: &Attachments) {
         self.finish_thoughts();
         let tool_id = u["toolCallId"]
             .as_str()
@@ -337,10 +342,31 @@ impl Message {
         if !u["rawInput"].is_null() {
             b["inputPreview"] = preview(&u["rawInput"], 3000).into();
         }
+        let mut has_image = false;
+        let images: Vec<_> = u["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|item| {
+                let c = if item["type"] == "content" {
+                    &item["content"]
+                } else {
+                    item
+                };
+                if c["type"] != "image" {
+                    return None;
+                }
+                has_image = true;
+                media.register_image(c)
+            })
+            .collect();
+        if !images.is_empty() {
+            b["images"] = images.into();
+        }
         let output = tool_output(&u["content"]);
         if !output.is_empty() {
             b["outputPreview"] = output.into();
-        } else if !u["rawOutput"].is_null() {
+        } else if !has_image && !u["rawOutput"].is_null() {
             b["outputPreview"] = preview(&u["rawOutput"], 4000).into();
         }
     }
@@ -391,6 +417,23 @@ impl SessionBuffer {
         self.assistant(true);
         self.trim_history();
     }
+    // Called after build_prompt_blocks has verified the files and marked them InUse.
+    pub fn publish_previews(&mut self) {
+        let Some(files) = self
+            .messages
+            .iter_mut()
+            .rev()
+            .nth(1)
+            .and_then(|m| m.attachments.as_mut())
+        else {
+            return;
+        };
+        for file in files.iter_mut().filter(|f| f["kind"] == "image") {
+            if let Some(id) = file["id"].as_str() {
+                file["previewUrl"] = format!("/api/media/{id}").into();
+            }
+        }
+    }
     fn assistant(&mut self, live: bool) -> &mut Message {
         if self.messages.last().is_none_or(|m| m.role != "assistant") {
             self.seal_last();
@@ -401,7 +444,7 @@ impl SessionBuffer {
         }
         self.messages.last_mut().unwrap()
     }
-    fn replay_user(&mut self, u: &Value) {
+    fn replay_user(&mut self, u: &Value, media: &Attachments) {
         let c = &u["content"];
         let is_text = c["type"] == "text";
         if !matches!(
@@ -427,13 +470,99 @@ impl SessionBuffer {
             let t = clip(string(&c["text"], ""), MAX_TEXT - msg.text_units);
             msg.text_units += t.encode_utf16().count();
             msg.text += &t;
-        } else if let Some(files) = msg.attachments.as_mut().filter(|a| a.len() < 5) {
-            files.push(replay_attachment(c))
+        } else if let Some(files) = msg.attachments.as_mut().filter(|a| a.len() < 20) {
+            let mut item = replay_attachment(c);
+            if item["kind"] == "image" {
+                if let Some(img) = media.register_image(c) {
+                    item["previewUrl"] = img["url"].clone();
+                    item["mimeType"] = img["mimeType"].clone();
+                    if item["name"] == "图片" {
+                        item["name"] = img["name"].clone();
+                    }
+                }
+            }
+            files.push(item)
         }
         self.trim_history();
     }
 
-    pub fn update(&mut self, u: &Value, replay: bool, busy: bool) -> Option<&'static str> {
+    pub fn hydrate_replayed_user_media(&mut self, dir: &Path, session: &str, media: &Attachments) {
+        if uuid::Uuid::parse_str(session).is_err() {
+            return;
+        }
+        let path = dir
+            .join("brain")
+            .join(session)
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
+        let Ok(file) = crate::storage::open_regular(&path) else {
+            return;
+        };
+        let reader = std::io::BufReader::new(file);
+        let mut user_media: Vec<Vec<Value>> = Vec::new();
+        for line in std::io::BufRead::lines(reader).map_while(std::result::Result::ok) {
+            let Ok(entry) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            if entry["type"] != "USER_INPUT" {
+                continue;
+            }
+            let items = entry["media"].as_array().cloned().unwrap_or_default();
+            user_media.push(items);
+        }
+        if user_media.is_empty() {
+            return;
+        }
+        for (idx, msg) in self
+            .messages
+            .iter_mut()
+            .filter(|m| m.role == "user")
+            .enumerate()
+        {
+            let Some(items) = user_media.get(idx) else {
+                break;
+            };
+            if items.is_empty() {
+                continue;
+            }
+            let files = msg.attachments.get_or_insert_with(Vec::new);
+            for item in items {
+                if files.len() >= 20 {
+                    break;
+                }
+                let Some(uri) = item["uri"].as_str().filter(|s| !s.is_empty()) else {
+                    continue;
+                };
+                let mime = item["mime_type"]
+                    .as_str()
+                    .or_else(|| item["mimeType"].as_str())
+                    .unwrap_or("image/png");
+                let Some(img) = media.register_image(&json!({"uri": uri, "mimeType": mime})) else {
+                    continue;
+                };
+                let url = img["url"].as_str().unwrap_or("");
+                if url.is_empty() || files.iter().any(|f| f["previewUrl"] == url) {
+                    continue;
+                }
+                files.push(json!({
+                    "id": img["id"],
+                    "name": img["name"],
+                    "mimeType": img["mimeType"],
+                    "kind": "image",
+                    "previewUrl": url
+                }));
+            }
+        }
+    }
+
+    pub fn update(
+        &mut self,
+        u: &Value,
+        replay: bool,
+        busy: bool,
+        media: &Attachments,
+    ) -> Option<&'static str> {
         let kind = u["sessionUpdate"].as_str()?;
         let c = &u["content"];
         match kind {
@@ -451,15 +580,37 @@ impl SessionBuffer {
                 self.title = clip(string(&u["title"], &self.title), 256);
                 return Some("session_info");
             }
-            "user_message_chunk" if replay => self.replay_user(u),
+            "user_message_chunk" if replay => self.replay_user(u, media),
             _ if !replay && !busy => return None,
             "agent_message_chunk" | "agent_thought_chunk" if c["type"] == "text" => {
                 let text = c["text"].as_str().filter(|s| !s.is_empty())?;
-                self.assistant(busy)
-                    .chunk(text, kind == "agent_thought_chunk");
+                let msg = self.assistant(busy);
+                msg.chunk(text, kind == "agent_thought_chunk");
+                if kind == "agent_message_chunk" {
+                    if let Some(last) = msg.blocks.last_mut().filter(|b| b["type"] == "text") {
+                        let full = string(&last["text"], "");
+                        // Include a split extension when a bare file URI spans chunks.
+                        let tail = &full.as_bytes()[full.len().saturating_sub(text.len() + 5)..];
+                        if text.contains([')', '\n', '>']) || tail.contains(&b'.') {
+                            media.map_markdown(last);
+                        }
+                    }
+                }
+            }
+            "agent_message_chunk" if c["type"] == "image" => {
+                let msg = self.assistant(busy);
+                if msg.blocks.len() >= 128 {
+                    msg.truncated = true;
+                } else if let Some(mut image) = media.register_image(c) {
+                    msg.finish_thoughts();
+                    // Repeated local references share a URL but need distinct block keys.
+                    image["id"] = id().into();
+                    image["type"] = "image".into();
+                    msg.blocks.push(image);
+                }
             }
             "plan" if u["entries"].is_array() => self.assistant(busy).plan(u),
-            "tool_call" | "tool_call_update" => self.assistant(busy).tool(u),
+            "tool_call" | "tool_call_update" => self.assistant(busy).tool(u, media),
             _ => return None,
         }
         Some("update")

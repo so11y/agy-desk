@@ -19,8 +19,12 @@ use url::Url;
 use uuid::Uuid;
 
 const MIB: u64 = 1024 * 1024;
+const INLINE_MEDIA_BUDGET: u64 = 4 * MIB;
+const INLINE_MEDIA_MAX_FILES: usize = 4;
 const DRAFT: Duration = Duration::from_secs(30 * 60);
 const LINK: Duration = Duration::from_secs(24 * 60 * 60);
+
+mod media;
 
 #[cfg(test)]
 mod tests;
@@ -59,23 +63,28 @@ pub fn safe_basename(value: &str) -> String {
     format!("{}{ext}", stem.trim_end_matches([' ', '.']))
 }
 
-fn sniff_file(b: &[u8], name: &str, utf8: bool) -> &'static str {
+fn raster(b: &[u8]) -> Option<&'static str> {
     if b.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return "image/png";
+        return Some("image/png");
     }
     if b.starts_with(b"\xff\xd8\xff") {
-        return "image/jpeg";
+        return Some("image/jpeg");
     }
-    if b.starts_with(b"RIFF") {
-        if b.get(8..12) == Some(b"WEBP") {
-            return "image/webp";
-        }
-        if b.get(8..12) == Some(b"WAVE") {
-            return "audio/wav";
-        }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        return Some("image/webp");
     }
     if b.starts_with(b"GIF87a") || b.starts_with(b"GIF89a") {
-        return "image/gif";
+        return Some("image/gif");
+    }
+    None
+}
+
+fn sniff_file(b: &[u8], name: &str, utf8: bool) -> &'static str {
+    if let Some(mime) = raster(b) {
+        return mime;
+    }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WAVE") {
+        return "audio/wav";
     }
     if b.starts_with(b"%PDF-") {
         return "application/pdf";
@@ -169,6 +178,7 @@ pub struct Store {
     root: PathBuf,
     root_id: Identity,
     entries: HashMap<String, Entry>,
+    local_images: HashMap<String, media::LocalImage>,
     clients: HashMap<String, Usage>,
     bytes: u64,
 }
@@ -180,6 +190,7 @@ impl Attachments {
             root_id: storage::dir_id(&root)?,
             root,
             entries: HashMap::new(),
+            local_images: HashMap::new(),
             clients: HashMap::new(),
             bytes: 0,
         };
@@ -414,6 +425,7 @@ impl Store {
     }
     pub fn sweep(&mut self) {
         let now = SystemTime::now();
+        self.local_images.retain(|_, image| image.expires > now);
         self.discard_where(|e| e.expires.is_some_and(|t| t <= now));
         self.clients.retain(|_, c| {
             c.prune();
@@ -505,32 +517,31 @@ impl Store {
             return Err(Error::new(413, "附件总大小不能超过 20 MiB"));
         }
         let native = |f: &Attachment| matches!(f.kind, "image" | "audio") && caps[f.kind] == true;
-        let used = files
-            .iter()
-            .filter(|f| native(f))
-            .map(|f| f.size)
-            .sum::<u64>();
-        let mut media = (8 * MIB)
-            .checked_sub(used)
-            .ok_or_else(|| Error::new(413, "图片和音频总大小不能超过 8 MiB"))?;
+        // Keep inline media within a small budget so long multi-image sessions
+        // do not exhaust the upstream 24 MiB request media cap; excess files fall
+        // back to local resource_link entries.
+        let mut media = INLINE_MEDIA_BUDGET;
+        let mut media_slots = INLINE_MEDIA_MAX_FILES;
         let mut text = 128 * 1024;
         for f in &files {
             let e = self.entries.get_mut(&f.id).unwrap();
             e.state = State::Queued;
             e.expires = None;
-            e.link = !(native(f)
-                || caps["embeddedContext"] == true
-                    && match f.kind {
-                        "pdf" if f.size <= media => {
-                            media -= f.size;
-                            true
-                        }
-                        "text" if f.size <= text => {
-                            text -= f.size;
-                            true
-                        }
-                        _ => false,
-                    });
+            let inline = if native(f) || (caps["embeddedContext"] == true && f.kind == "pdf") {
+                if media_slots > 0 && f.size <= media {
+                    media -= f.size;
+                    media_slots -= 1;
+                    true
+                } else {
+                    false
+                }
+            } else if caps["embeddedContext"] == true && f.kind == "text" && f.size <= text {
+                text -= f.size;
+                true
+            } else {
+                false
+            };
+            e.link = !inline;
         }
         Ok(files)
     }
@@ -557,8 +568,10 @@ impl Store {
             let uri = Url::from_file_path(path)
                 .map_err(|_| Error::bad("无效的附件路径"))?
                 .to_string();
-            let block = if e.link {
+            if e.link || f.kind == "image" {
                 storage::exclusive(&e.dir.join(".sent"))?;
+            }
+            let block = if e.link {
                 json!({"type":"resource_link","name":f.name,"uri":uri,"size":f.size,"mimeType":f.mime_type})
             } else {
                 let mut data = Vec::with_capacity(f.size as usize);
@@ -594,7 +607,7 @@ impl Store {
             if e.state == State::Released {
                 continue;
             }
-            if sent && e.link {
+            if sent && (e.link || e.info.kind == "image") {
                 let now = SystemTime::now();
                 if self.verify(Some(e)).is_ok() {
                     let marker = e.dir.join(".sent");

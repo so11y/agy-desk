@@ -392,6 +392,8 @@ async fn ask_turbo_and_request_cancellation() {
 
 #[test]
 fn block_merging_preview_limits_and_history() {
+    let dir = crate::fixture();
+    let media = Attachments::new(dir.path().join("store")).unwrap();
     let mut b = SessionBuffer::default();
     for kind in [
         "agent_thought_chunk",
@@ -402,14 +404,16 @@ fn block_merging_preview_limits_and_history() {
             &json!({"sessionUpdate":kind,"content":{"type":"text","text":"x"}}),
             true,
             false,
+            &media,
         );
     }
-    b.update(&json!({"sessionUpdate":"tool_call","toolCallId":"t","locations":[{"path":"a","line":3}],"rawInput":{"test":1}}),true,false);
-    b.update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","content":[{"type":"diff","path":"a","newText":"ok"}]}),true,false);
+    b.update(&json!({"sessionUpdate":"tool_call","toolCallId":"t","locations":[{"path":"a","line":3}],"rawInput":{"test":1}}),true,false, &media);
+    b.update(&json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed","content":[{"type":"diff","path":"a","newText":"ok"}]}),true,false, &media);
     b.update(
         &json!({"sessionUpdate":"plan","entries":[{"content":"hello"}]}),
         true,
         false,
+        &media,
     );
     let blocks = &b.messages[0].blocks;
     assert!(blocks[0]["finishedAt"].is_number());
@@ -464,12 +468,15 @@ fn literal_percent_paths_and_last_block_merge() {
         normalized(url::Url::from_file_path(&p).unwrap().as_str()),
         p.to_str().unwrap()
     );
+    let dir = crate::fixture();
+    let media = Attachments::new(dir.path().join("store")).unwrap();
     let mut b = SessionBuffer::default();
     for i in 0..127 {
         b.update(
             &json!({"sessionUpdate":"tool_call","toolCallId":i.to_string()}),
             true,
             false,
+            &media,
         );
     }
     for t in ["a", "b"] {
@@ -477,6 +484,7 @@ fn literal_percent_paths_and_last_block_merge() {
             &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":t}}),
             true,
             false,
+            &media,
         );
     }
     assert_eq!(b.messages[0].blocks[127]["text"], "ab");
@@ -485,6 +493,7 @@ fn literal_percent_paths_and_last_block_merge() {
         &json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"c"}}),
         true,
         false,
+        &media,
     );
     assert!(b.messages[0].truncated);
 }
@@ -504,4 +513,205 @@ async fn pin_failure_preserves_the_new_session_and_reports_warning() {
         .as_str()
         .unwrap()
         .contains("保存失败"));
+}
+
+#[test]
+fn image_chunks_and_tool_images_use_urls_in_snapshots() {
+    let tmp = crate::fixture();
+    let media = Attachments::new(tmp.path().join("store")).unwrap();
+    let mut b = SessionBuffer::default();
+    let image = json!({"type":"image","mimeType":"image/png","data":"R0lGODlh","alt":"example"});
+    b.update(
+        &json!({"sessionUpdate":"user_message_chunk","content":image}),
+        true,
+        false,
+        &media,
+    );
+    b.update(
+        &json!({"sessionUpdate":"agent_message_chunk","content":image}),
+        true,
+        false,
+        &media,
+    );
+    for (kind, item) in [
+        ("tool_call", image.clone()),
+        (
+            "tool_call_update",
+            json!({"type":"content","content":image}),
+        ),
+    ] {
+        b.update(
+            &json!({"sessionUpdate":kind,"toolCallId":"t","content":[item],"rawOutput":image}),
+            true,
+            false,
+            &media,
+        );
+        assert_eq!(b.messages[1].blocks[1]["images"][0]["alt"], "example");
+    }
+    let snapshot = json!(b.messages);
+    assert!(!snapshot.to_string().contains("R0lGODlh"));
+    assert!(snapshot[0]["attachments"][0]["previewUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("/api/media/"));
+    let block = &snapshot[1]["blocks"][0];
+    assert_eq!(block["type"], "image");
+    assert_eq!(block["mimeType"], "image/gif");
+    assert!(media
+        .open_image(
+            block["url"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches("/api/media/")
+        )
+        .is_some());
+    let path = tmp.path().join("demo.gif");
+    std::fs::write(&path, b"GIF89a").unwrap();
+    let uri = url::Url::from_file_path(path).unwrap().to_string();
+    for t in [format!("![demo]({uri}"), ")".into()] {
+        b.update(
+            &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":t}}),
+            false,
+            true,
+            &media,
+        );
+    }
+    let text = &b.messages[1].blocks[2];
+    assert!(text["media"][&uri]["url"].is_string());
+    assert_eq!(text["text"], format!("![demo]({uri})"));
+}
+
+#[tokio::test]
+async fn dispatched_user_images_are_previewable_through_finish() {
+    let (_tmp, hub, mut rx) = setup();
+    let store = hub.lock().attachments.clone();
+    hub.lock().caps = json!({"promptCapabilities":{"image":true}});
+    let mut upload = store.begin("photo.gif", "s", "test".into()).unwrap();
+    upload.write(b"GIF89a").await.unwrap();
+    let photo = upload.finish().await.unwrap();
+    upload.commit();
+    hub.prompt(&json!({"attachmentIds":[photo.id]})).unwrap();
+    let req = next(&mut rx, "session/prompt").await;
+    let snapshot = hub.snapshot();
+    assert_eq!(
+        snapshot["messages"][0]["attachments"][0]["previewUrl"],
+        format!("/api/media/{}", photo.id)
+    );
+    assert!(store.open_image(&photo.id).is_some());
+    reply(&hub, &req, json!({"stopReason":"end_turn"}));
+    next(&mut rx, "session/list").await;
+    assert!(store.open_image(&photo.id).is_some());
+}
+
+#[tokio::test]
+async fn replayed_session_hydrates_user_images_from_transcript_and_deletes_archived() {
+    let (tmp, hub, mut rx) = setup();
+    let dir = hub.lock().dir.clone();
+    let store = hub.lock().attachments.clone();
+    let sid = "dfb8d112-5152-4be9-a4e5-c02d4369dd39";
+    let uploaded = dir.join("brain").join(sid).join(".user_uploaded");
+    let logs = dir
+        .join("brain")
+        .join(sid)
+        .join(".system_generated")
+        .join("logs");
+    std::fs::create_dir_all(&uploaded).unwrap();
+    std::fs::create_dir_all(&logs).unwrap();
+    let img_path = uploaded.join("uploaded_media_0.gif");
+    std::fs::write(&img_path, b"GIF89a").unwrap();
+    let conv_dir = dir.join("conversations");
+    std::fs::create_dir_all(&conv_dir).unwrap();
+    let db_path = conv_dir.join(format!("{sid}.db"));
+    std::fs::write(&db_path, b"db").unwrap();
+    let transcript = json!({
+        "step_index": 0,
+        "type": "USER_INPUT",
+        "media": [{"mime_type": "image/gif", "uri": img_path.to_string_lossy().replace('\\', "/")}]
+    });
+    std::fs::write(logs.join("transcript.jsonl"), format!("{}\n", transcript)).unwrap();
+
+    let cwd = tmp.path().to_string_lossy().into_owned();
+    let load = tokio::spawn({
+        let hub = hub.clone();
+        async move {
+            hub.change(Change::Load {
+                session: sid.into(),
+                cwd,
+                title: "查看软件界面问题".into(),
+            })
+            .await
+        }
+    });
+    let req = next(&mut rx, "session/load").await;
+    hub.receive(
+        0,
+        json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"看看"}}}}),
+    );
+    reply(&hub, &req, json!({}));
+    load.await.unwrap().unwrap();
+
+    let snapshot = hub.snapshot();
+    let preview = snapshot["messages"][0]["attachments"][0]["previewUrl"]
+        .as_str()
+        .unwrap();
+    assert!(preview.starts_with("/api/media/"));
+    assert!(store
+        .open_image(preview.trim_start_matches("/api/media/"))
+        .is_some());
+
+    hub.lock().sessions.push(json!({
+        "sessionId": sid, "title": "查看软件界面问题", "cwd": tmp.path(), "updatedAt": "2026-12-21T00:00:00Z"
+    }));
+    hub.archive(sid, true).unwrap();
+    assert_eq!(
+        hub.snapshot()["archivedSessions"].as_array().unwrap().len(),
+        1
+    );
+    hub.delete_session(sid).await.unwrap();
+    assert!(hub.snapshot()["archivedSessions"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(hub.session().is_empty());
+    assert!(!db_path.exists());
+    assert!(!dir.join("brain").join(sid).exists());
+}
+
+#[tokio::test]
+async fn sync_projects_and_git_branch_are_reflected_in_snapshot() {
+    let (tmp, hub, mut rx) = setup();
+    let repo = tmp.path().join("demo-repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".git").join("HEAD"), "ref: refs/heads/feat/ui\n").unwrap();
+    let other = tmp.path().join("other-proj");
+    std::fs::create_dir_all(&other).unwrap();
+
+    hub.sync_projects(vec![
+        repo.to_string_lossy().into_owned(),
+        other.to_string_lossy().into_owned(),
+        tmp.path().join("missing").to_string_lossy().into_owned(),
+    ]);
+    let snap = hub.snapshot();
+    let names: Vec<_> = snap["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert!(names.contains(&"demo-repo"));
+    assert!(names.contains(&"other-proj"));
+    assert!(!names.contains(&"missing"));
+    assert!(snap["branch"].is_null());
+
+    let switch = tokio::spawn({
+        let hub = hub.clone();
+        let cwd = repo.to_string_lossy().into_owned();
+        async move { hub.change(Change::New(cwd)).await }
+    });
+    let req = next(&mut rx, "session/new").await;
+    reply(&hub, &req, json!({"sessionId": "s2"}));
+    switch.await.unwrap().unwrap();
+
+    let snap = hub.snapshot();
+    assert_eq!(snap["branch"], "feat/ui");
 }

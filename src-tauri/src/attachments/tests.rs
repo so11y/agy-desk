@@ -97,7 +97,10 @@ async fn capability_budget_resources_native_and_private_links() {
         assert_eq!(fs::read(uri.to_file_path().unwrap()).unwrap(), b"\0");
         assert!(s.entries[&files[4].id].dir.join(".sent").exists());
         s.release(&files, true);
-        assert_eq!(s.bytes, 1);
+        assert_eq!(s.bytes, 7);
+        let image = &s.entries[&files[0].id];
+        assert!(image.dir.join(".sent").exists());
+        assert!(image.expires.unwrap() > SystemTime::now() + LINK - Duration::from_secs(10));
         assert!(
             s.entries[&files[4].id].expires.unwrap()
                 > SystemTime::now() + LINK - Duration::from_secs(10)
@@ -105,7 +108,8 @@ async fn capability_budget_resources_native_and_private_links() {
     }
     let restored = Attachments::new(dir.path().join("store")).unwrap();
     let mut s = restored.lock();
-    assert_eq!(s.bytes, 1);
+    assert_eq!(s.bytes, 7);
+    s.entries.get_mut(&files[0].id).unwrap().expires = Some(SystemTime::UNIX_EPOCH);
     assert_eq!(
         s.claim(&[files[4].id.clone()], "s", &Value::Null)
             .unwrap_err()
@@ -129,24 +133,37 @@ async fn aggregate_inline_context_falls_back_to_links() {
         put(&store, "d", b"ID3").await,
         put(&store, "e", b"%PDF-").await,
     ];
+    {
+        let mut s = store.lock();
+        s.entries.get_mut(&files[2].id).unwrap().info.size = 5 * MIB;
+        s.entries.get_mut(&files[3].id).unwrap().info.size = 4 * MIB;
+        s.claim(
+            &ids(&files),
+            "s",
+            &json!({"image":true,"audio":true,"embeddedContext":true}),
+        )
+        .unwrap();
+        // 5 MiB image exceeds the 4 MiB inline budget and falls back to resource_link,
+        // while the 4 MiB audio fits and consumes the remaining budget so the PDF also links.
+        assert_eq!(
+            files.each_ref().map(|f| s.entries[&f.id].link),
+            [false, true, true, false, true]
+        );
+    }
+
+    let mut small_images = Vec::new();
+    for i in 0..6 {
+        small_images.push(put(&store, &format!("p{i}.gif"), b"GIF89a").await);
+    }
     let mut s = store.lock();
-    s.entries.get_mut(&files[2].id).unwrap().info.size = 9 * MIB;
-    s.entries.get_mut(&files[3].id).unwrap().info.size = 8 * MIB;
+    s.claim(&ids(&small_images), "s", &json!({"image":true}))
+        .unwrap();
     assert_eq!(
-        s.claim(&ids(&files), "s", &json!({"image":true}))
-            .unwrap_err()
-            .status,
-        413
-    );
-    s.claim(
-        &ids(&files),
-        "s",
-        &json!({"audio":true,"embeddedContext":true}),
-    )
-    .unwrap();
-    assert_eq!(
-        files.each_ref().map(|f| s.entries[&f.id].link),
-        [false, true, true, false, true]
+        small_images
+            .iter()
+            .map(|f| s.entries[&f.id].link)
+            .collect::<Vec<_>>(),
+        vec![false, false, false, false, true, true]
     );
 }
 
@@ -235,10 +252,7 @@ async fn client_start_active_byte_and_message_limits() {
         s.claim(&ids(&files), "s", &Value::Null).unwrap_err().status,
         413
     );
-    assert_eq!(
-        s.claim(&ids(&twenty), "s", &Value::Null).unwrap().len(),
-        20
-    );
+    assert_eq!(s.claim(&ids(&twenty), "s", &Value::Null).unwrap().len(), 20);
     assert_eq!(
         s.claim(&vec!["x".into(); 21], "s", &Value::Null)
             .unwrap_err()
@@ -266,4 +280,73 @@ async fn restart_isolates_debris_and_root_replacement() {
     fs::create_dir(&root).unwrap();
     assert_eq!(store.begin("a", "s", "x".into()).err().unwrap().status, 503);
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn previews_require_registered_raster_and_expire_with_sent_files() {
+    let (_tmp, store) = setup();
+    for data in [b"<svg/>".as_slice(), b"hello"] {
+        assert!(store
+            .register_image(&json!({"mimeType":"image/png","data":STANDARD.encode(data)}))
+            .is_none());
+    }
+    let image = put(&store, "a.gif", b"GIF89a").await;
+    assert!(store.open_image(&image.id).is_none());
+    let files = store
+        .lock()
+        .claim(std::slice::from_ref(&image.id), "s", &json!({"image":true}))
+        .unwrap();
+    store.lock().build_prompt_blocks(&files).unwrap();
+    store.lock().release(&files, true);
+    assert_eq!(store.open_image(&image.id).unwrap().mime, "image/gif");
+    let path = {
+        let mut s = store.lock();
+        let e = s.entries.get_mut(&image.id).unwrap();
+        e.expires = Some(SystemTime::UNIX_EPOCH);
+        let path = e.file.clone().unwrap();
+        s.sweep();
+        path
+    };
+    assert!(!path.exists());
+    assert!(store.open_image(&image.id).is_none());
+}
+
+#[test]
+fn local_markdown_is_read_only_deduplicated_and_checked_again_on_open() {
+    let (tmp, store) = setup();
+    let file = tmp.path().join("测 试.PNG");
+    fs::write(&file, b"\x89PNG\r\n\x1a\n").unwrap();
+    let uri = Url::from_file_path(&file).unwrap().to_string();
+    let native = file.to_str().unwrap();
+    let slash = native.replace('\\', "/");
+    let encoded = slash.replace(' ', "%20");
+    let mut targets = vec![native, &slash, &encoded, &uri];
+    #[cfg(windows)]
+    let leading = format!("/{slash}");
+    #[cfg(windows)]
+    targets.push(&leading);
+    let text = targets
+        .iter()
+        .map(|p| format!("![a](<{p}>)"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut b = json!({"text":text});
+    store.map_markdown(&mut b);
+    assert_eq!(b["text"], text);
+    let url = b["media"][&uri]["url"].as_str().unwrap();
+    for target in targets {
+        assert_eq!(b["media"][target]["url"], url);
+    }
+    let mut links = json!({"text":format!("[label]({uri}) {uri} file://server/share/a.png ![x](https://host/a.png)")});
+    store.map_markdown(&mut links);
+    assert_eq!(links["media"].as_object().unwrap().len(), 1);
+    let id = url.strip_prefix("/api/media/").unwrap();
+    assert_eq!(store.open_image(id).unwrap().mime, "image/png");
+    fs::write(&file, b"<svg/>").unwrap();
+    assert!(store.open_image(id).is_none());
+    let mut s = store.lock();
+    s.local_images.get_mut(id).unwrap().expires = SystemTime::UNIX_EPOCH;
+    s.sweep();
+    assert!(s.local_images.is_empty());
+    assert_eq!(fs::read(file).unwrap(), b"<svg/>");
 }

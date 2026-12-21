@@ -186,9 +186,30 @@ body.kb-open .topbar { height: 44px; }
 }
 .chat-title {
   margin: 0;
-  font-weight: 600;
-  font-size: 15px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-weight: 400;
+  font-size: 14px;
   color: var(--ink);
+}
+.chat-title-workspace {
+  color: var(--ink-2);
+  font-weight: 400;
+  flex-shrink: 0;
+  max-width: 36%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat-title-sep {
+  color: var(--ink-3);
+  font-weight: 400;
+  flex-shrink: 0;
+}
+.chat-title-text {
+  min-width: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

@@ -19,6 +19,7 @@ use std::{
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
+use tokio::io::AsyncReadExt;
 use tokio::time::{interval, timeout};
 
 pub fn router(state: Arc<AppState>) -> Router {
@@ -271,6 +272,9 @@ async fn process(state: Arc<AppState>, req: Request) -> Result<Response> {
     {
         return Err(Error::new(403, "仅允许桌面管理端操作"));
     }
+    if get && path.starts_with("/api/media/") {
+        return serve_image(&state, &ctx, &parts.uri).await;
+    }
     if get && path == "/ws" {
         let ws = WebSocketUpgrade::from_request_parts(&mut parts, &())
             .await
@@ -346,6 +350,7 @@ async fn process(state: Arc<AppState>, req: Request) -> Result<Response> {
                 .await?
             }
             "/api/session/archive" => hub.archive(get("sessionId"), data["archived"] != false)?,
+            "/api/session/delete" => hub.delete_session(get("sessionId")).await?,
             "/api/session/approval-policy" => hub.policy(get("policy"), false)?,
             "/api/settings" => hub.policy(get("defaultApprovalPolicy"), true)?,
             "/api/projects/add" if data["switchNow"] == true && hub.connected() => {
@@ -382,6 +387,50 @@ async fn process(state: Arc<AppState>, req: Request) -> Result<Response> {
         status,
         json!({"ok":true,"snapshot":state.snapshot(false)}),
     ))
+}
+
+async fn serve_image(state: &AppState, ctx: &Context, uri: &Uri) -> Result<Response> {
+    ctx.check(state)?;
+    let id = uri.path()["/api/media/".len()..].to_owned();
+    let store = state.attachments.clone();
+    let image = tokio::task::spawn_blocking(move || store.open_image(&id))
+        .await
+        .map_err(|_| Error::new(500, "图片读取失败"))?;
+    ctx.check(state)?;
+    let image = image.ok_or_else(|| Error::new(404, "图片不存在或已过期"))?;
+    let mut response = Response::builder()
+        .header(CONTENT_TYPE, image.mime)
+        .header(CONTENT_LENGTH, image.size)
+        .header(X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(CACHE_CONTROL, "private, no-store");
+    if url::form_urlencoded::parse(uri.query().unwrap_or_default().as_bytes())
+        .any(|(key, value)| key == "download" && value == "1")
+    {
+        let ext = &image.mime[6..];
+        let mut name = image.name;
+        let suffix = name
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if suffix != ext && !(ext == "jpeg" && suffix == "jpg") {
+            name.push('.');
+            name.push_str(ext);
+        }
+        let encoded =
+            percent_encoding::utf8_percent_encode(&name, percent_encoding::NON_ALPHANUMERIC);
+        response = response.header(
+            CONTENT_DISPOSITION,
+            format!("attachment; filename=\"image.{ext}\"; filename*=UTF-8''{encoded}"),
+        );
+    }
+    let file = tokio::fs::File::from_std(image.file).take(image.size);
+    let chunks = stream::try_unfold(file, |mut file| async move {
+        let mut buf = Vec::with_capacity(64 * 1024);
+        let n = file.read_buf(&mut buf).await?;
+        Ok::<_, std::io::Error>((n > 0).then_some((buf, file)))
+    });
+    Ok(response.body(Body::from_stream(chunks)).unwrap())
 }
 
 async fn upload(
