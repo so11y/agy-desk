@@ -26,6 +26,20 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache Rust dependencies and target
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          save-if: "true"
+
+      - name: Cache Tauri Windows bundler tools (NSIS)
+        uses: actions/cache@v4
+        with:
+          path: ~/AppData/Local/tauri
+          key: ${{ runner.os }}-tauri-nsis-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-tauri-nsis-
+
       - name: Download and verify official devtunnel.exe (1.0.1338)
         shell: pwsh
         run: |
