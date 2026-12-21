@@ -4,9 +4,9 @@
   "version": "0.2.1",
   "identifier": "com.agydesk.desktop",
   "build": {
-    "beforeDevCommand": "npm --prefix web run dev",
+    "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173/desktop.html",
-    "beforeBuildCommand": "npm --prefix web run build",
+    "beforeBuildCommand": "npm run build",
     "frontendDist": "../web/dist"
   },
   "app": {
