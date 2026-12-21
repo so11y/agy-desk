@@ -50,7 +50,7 @@ fn setup() -> (tempfile::TempDir, Hub, mpsc::UnboundedReceiver<Value>) {
     let tmp = crate::fixture();
     let attachments = Attachments::new(tmp.path().join("files")).unwrap();
     let hub = Hub::new(
-        tmp.path().join("agy-desk"),
+        tmp.path().join("agy-up"),
         tmp.path().to_string_lossy().into_owned(),
         attachments,
         tokio::sync::watch::channel("state").0,
@@ -361,7 +361,7 @@ async fn ask_turbo_and_request_cancellation() {
     assert!(rx.try_recv().is_err());
     h.policy("turbo", false).unwrap();
     assert_eq!(
-        storage::read_json(&tmp.path().join("agy-desk").join(SETTINGS))
+        storage::read_json(&tmp.path().join("agy-up").join(SETTINGS))
             .unwrap()
             .unwrap()["defaultApprovalPolicy"],
         "turbo"
@@ -515,7 +515,7 @@ fn literal_percent_paths_and_last_block_merge() {
 #[tokio::test]
 async fn pin_failure_preserves_the_new_session_and_reports_warning() {
     let (tmp, h, mut rx) = setup();
-    std::fs::create_dir_all(tmp.path().join("agy-desk").join(PROJECTS)).unwrap();
+    std::fs::create_dir_all(tmp.path().join("agy-up").join(PROJECTS)).unwrap();
     let hub = h.clone();
     let cwd = tmp.path().join("files").to_string_lossy().into_owned();
     let switch = tokio::spawn(async move { hub.change(Change::New(cwd)).await });

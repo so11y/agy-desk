@@ -52,16 +52,24 @@ it('ignores obsolete snapshots and late QR responses and hides the previous code
   expect(screen.queryByAltText('配对二维码')).toBeNull();
 });
 
-it('toggles Antigravity connection directly without a working-directory card', async () => {
+it('toggles Antigravity connection, confirms QR rotation and switches to public tunnel', async () => {
   const { finish } = await start();
   expect(screen.queryByRole('textbox')).toBeNull();
-  fireEvent.click(screen.getByRole('button', { name: '断开 Antigravity' }));
+  fireEvent.click(screen.getByRole('button', { name: '断开' }));
   expect(mocks.invoke).toHaveBeenCalledWith('disconnect_agy', undefined);
   const disconnected = snapshot(3);
   disconnected.agy.status = 'disconnected';
   await finish(disconnected);
-  fireEvent.click(screen.getByRole('button', { name: '连接 Antigravity' }));
+  fireEvent.click(screen.getByRole('button', { name: '连接' }));
   expect(mocks.invoke).toHaveBeenCalledWith('connect_agy', undefined);
+  await finish(snapshot(4));
+  fireEvent.click(screen.getByRole('button', { name: '刷新配对码并踢出已连接设备' }));
+  fireEvent.click(screen.getByRole('button', { name: '确认刷新' }));
+  expect(mocks.invoke).toHaveBeenCalledWith('rotate_pairing', undefined);
+  await finish(snapshot(5));
+  fireEvent.click(screen.getByRole('button', { name: '公网' }));
+  expect(screen.getByRole('button', { name: '微软登录' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'GitHub 登录' })).toBeInTheDocument();
 });
 
 it('reports failed device code copy independently from opening the login page', async () => {

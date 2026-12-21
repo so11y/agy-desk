@@ -10,7 +10,7 @@ pub fn child_environment() -> impl Iterator<Item = (OsString, OsString)> {
     env::vars_os().filter(|(key, _)| {
         !matches!(
             key.to_string_lossy().to_ascii_uppercase().as_str(),
-            "AGY_DESK_ADMIN_TOKEN" | "AGY_DESK_RUNTIME_FILE"
+            "AGY_UP_ADMIN_TOKEN" | "AGY_UP_RUNTIME_FILE"
         )
     })
 }

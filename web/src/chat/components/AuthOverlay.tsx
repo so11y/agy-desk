@@ -19,7 +19,7 @@ export function AuthOverlay() {
       } finally { setPairing(false); }
     }}>
       <h2>需要配对验证</h2>
-      <p>请扫描电脑端 Agy Desk 二维码打开，或在下方粘贴配对码。</p>
+      <p>请扫描电脑端 Agy Up 二维码打开，或在下方粘贴配对码。</p>
       <input className="field-input" value={token} onChange={e => setToken(e.target.value)}
         aria-label="配对码" placeholder="粘贴 token 配对码" autoComplete="off" />
       {error && <div className="inline-error" role="alert">{error}</div>}

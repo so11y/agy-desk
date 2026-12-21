@@ -22,7 +22,7 @@ it('persists desktop collapse across reload, independent of the mobile drawer', 
   fireEvent.click(menu);
   expect(document.getElementById('appShell')).toHaveClass('sidebar-collapsed');
   expect(sidebar).toHaveAttribute('inert');
-  expect(localStorage.getItem('agyDesk.sidebarCollapsed')).toBe('1');
+  expect(localStorage.getItem('agyUp.sidebarCollapsed')).toBe('1');
   vi.stubGlobal('innerWidth', 768);
   fireEvent.resize(window);
   fireEvent.click(menu);
@@ -37,7 +37,7 @@ it('persists desktop collapse across reload, independent of the mobile drawer', 
   expect(restored).toHaveAttribute('aria-expanded', 'false');
   fireEvent.click(restored);
   expect(restored).toHaveAttribute('aria-expanded', 'true');
-  expect(localStorage.getItem('agyDesk.sidebarCollapsed')).toBe('0');
+  expect(localStorage.getItem('agyUp.sidebarCollapsed')).toBe('0');
 });
 
 it('touch menu opens camera, gallery and file inputs without refocusing the keyboard', async () => {

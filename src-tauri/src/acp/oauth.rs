@@ -119,7 +119,7 @@ mod tests {
     fn login_change_refresh_and_logout() {
         let tmp = crate::fixture();
         let src = tmp.path().join("antigravity-cli").join(TOKEN);
-        let dir = tmp.path().join("agy-desk");
+        let dir = tmp.path().join("agy-up");
         let dst = dir.join(TOKEN);
         let save = |path: &Path, mail: &str, n: u8| {
             storage::save_json(path, &json!({"id_token_email":mail,"n":n})).unwrap()

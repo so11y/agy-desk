@@ -362,7 +362,7 @@ fn local_markdown_is_read_only_deduplicated_and_checked_again_on_open() {
 fn local_images_stay_inside_the_workspace_session_brain_or_attachment_root() {
     let (tmp, store) = setup();
     let cwd = tmp.path().join("work");
-    let dir = tmp.path().join("agy-desk");
+    let dir = tmp.path().join("agy-up");
     let session = crate::id();
     let scope = store.scope(&cwd, &dir, &session);
     let make_image = |root: PathBuf| {

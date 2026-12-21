@@ -85,7 +85,7 @@ fn decode(s: &str) -> Option<String> {
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
     header(headers, "cookie")
         .split(';')
-        .find_map(|part| part.trim().strip_prefix("agy_desk_token="))
+        .find_map(|part| part.trim().strip_prefix("agy_up_token="))
         .and_then(decode)
 }
 fn val<'a>(body: &'a Value, key: &str) -> &'a str {
@@ -110,7 +110,7 @@ impl Context {
     }
     fn cookie(&self, token: &str) -> String {
         format!(
-            "agy_desk_token={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax{}",
+            "agy_up_token={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax{}",
             if self.secure { "; Secure" } else { "" }
         )
     }

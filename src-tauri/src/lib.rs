@@ -282,7 +282,7 @@ async fn logout_devtunnel(state: Desktop<'_>) -> CommandResult {
 }
 
 fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let port = std::env::var("AGY_DESK_PORT")
+    let port = std::env::var("AGY_UP_PORT")
         .ok()
         .filter(|v| !v.is_empty())
         .unwrap_or_else(|| "3188".into())
@@ -298,7 +298,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         .map(PathBuf::from)
         .or_else(dirs::config_dir);
     let app_projects = discovery::app_workspace_projects(&home, roaming.as_deref());
-    let cwd = std::env::var("AGY_DESK_CWD")
+    let cwd = std::env::var("AGY_UP_CWD")
         .ok()
         .filter(|s| !s.is_empty())
         .or_else(|| app_projects.first().cloned())
@@ -310,8 +310,8 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     let state = AppState::new(
         port,
         app.path().resource_dir()?,
-        home.join(".gemini/agy-desk"),
-        local.join("AgyDesk/attachments"),
+        home.join(".gemini/agy-up"),
+        local.join("AgyUp/attachments"),
         cwd,
     )?;
     state.hub.sync_projects(app_projects);
@@ -368,7 +368,7 @@ pub fn run() {
             logout_devtunnel
         ])
         .build(context)
-        .expect("无法初始化 Agy Desk");
+        .expect("无法初始化 Agy Up");
     app.run(|handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             if let Some(state) = handle.try_state::<Arc<AppState>>() {

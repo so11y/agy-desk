@@ -3,7 +3,7 @@ import { useGateway } from './gatewayStore';
 
 type Sheet = 'model' | 'settings';
 type Popover = 'account' | 'approval' | 'attach' | 'workspace';
-const storageKey = 'agyDesk.sidebarCollapsed';
+const storageKey = 'agyUp.sidebarCollapsed';
 
 export function readCollapsed() {
   try { return localStorage.getItem(storageKey) === '1'; } catch { return false; }

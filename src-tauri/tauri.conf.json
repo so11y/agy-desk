@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Agy Desk",
+  "productName": "Agy Up",
   "version": "0.2.2",
-  "identifier": "com.agydesk.desktop",
+  "identifier": "com.agyup.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:5173/desktop.html",
@@ -13,12 +13,12 @@
     "windows": [
       {
         "label": "main",
-        "title": "Agy Desk · 远程连接器",
+        "title": "Agy Up",
         "url": "desktop.html",
-        "width": 820,
-        "height": 590,
-        "minWidth": 760,
-        "minHeight": 540,
+        "width": 396,
+        "height": 480,
+        "minWidth": 370,
+        "minHeight": 480,
         "resizable": true,
         "center": true,
         "backgroundColor": "#F6F7F9"
@@ -45,7 +45,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/so11y/agy-desk/releases/latest/download/latest.json"
+        "https://github.com/so11y/agy-up/releases/latest/download/latest.json"
       ],
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDkyRTg0ODZFQzcxQUYxRkUKUldUKzhSckhia2pva3AxZ3EyYzVVZWIrbFIvOVJscEZDV0tJSW5sQ3FqSS9FdENzLytlWkg2bmkK"
     }

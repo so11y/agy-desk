@@ -1,4 +1,4 @@
-name: Release Agy Desk
+name: Release Agy Up
 
 on:
   push:
@@ -64,8 +64,8 @@ jobs:
           projectPath: .
           tauriScript: node web/node_modules/@tauri-apps/cli/tauri.js
           tagName: v__VERSION__
-          releaseName: 'Agy Desk v__VERSION__'
-          releaseBody: 'Agy Desk Windows x64 Tauri v2 release (standalone installer + auto-update).'
+          releaseName: 'Agy Up v__VERSION__'
+          releaseBody: 'Agy Up Windows x64 Tauri v2 release (standalone installer + auto-update).'
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

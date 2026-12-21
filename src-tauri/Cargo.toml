@@ -1,12 +1,12 @@
 [package]
-name = "agy-desk"
+name = "agy-up"
 version = "0.2.2"
-description = "Agy Desk - Antigravity remote gateway & desktop console"
+description = "Agy Up - Antigravity remote gateway & desktop companion"
 authors = ["so11y"]
 edition = "2021"
 
 [lib]
-name = "agy_desk_lib"
+name = "agy_up_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -14,7 +14,7 @@ impl Fixture {
         let state = AppState::new(
             3188,
             root.into(),
-            root.join("agy-desk"),
+            root.join("agy-up"),
             root.join("files"),
             root.to_string_lossy().into_owned(),
         )
@@ -142,7 +142,7 @@ async fn host_origin_and_csrf_are_independent_of_pairing() {
         .status(),
         401
     );
-    let cookie = format!("agy_desk_token={}", f.token);
+    let cookie = format!("agy_up_token={}", f.token);
     assert_eq!(
         f.call(f.post("/api/settings").header(COOKIE, &cookie), "{}")
             .await
@@ -430,10 +430,7 @@ async fn media_requires_current_pairing_and_registered_id() {
         .register_image(&json!({"data":"R0lGODlh","name":"测试.gif"}))
         .unwrap();
     let path = image["url"].as_str().unwrap();
-    let get = |p| {
-        f.get(p)
-            .header(COOKIE, format!("agy_desk_token={}", f.token))
-    };
+    let get = |p| f.get(p).header(COOKIE, format!("agy_up_token={}", f.token));
     assert_eq!(f.call(f.get(path), "").await.status(), 401);
     for unknown in ["/api/media/unknown", "/api/media/..%2Fsecret.png"] {
         assert_eq!(f.call(get(unknown), "").await.status(), 404);

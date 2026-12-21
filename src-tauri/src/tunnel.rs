@@ -25,8 +25,8 @@ use tokio::{
     time::timeout,
 };
 
-const PAIRING: &str = "agy-desk-pairing.json";
-const TUNNEL: &str = "agy-desk-tunnel.json";
+const PAIRING: &str = "agy-up-pairing.json";
+const TUNNEL: &str = "agy-up-tunnel.json";
 const MISSING: &str = "未检测到内置 devtunnel.exe";
 const EXPIRED: &str = "隧道登录已过期，请重新登录";
 const CANCELLED: &str = "隧道操作已取消";
@@ -293,7 +293,7 @@ impl Tunnel {
             }) {
             Some(t) => t.into(),
             None if saved.is_some() => {
-                return Err(Error::bad("配对配置无效，请检查 agy-desk-pairing.json"))
+                return Err(Error::bad("配对配置无效，请检查 agy-up-pairing.json"))
             }
             None => {
                 let t = token();
@@ -602,7 +602,7 @@ impl Tunnel {
         let account = auth
             .account
             .ok_or_else(|| Error::bad("无法确认当前隧道账号"))?;
-        let label = format!("agy-desk-p{}", self.port);
+        let label = format!("agy-up-p{}", self.port);
         let saved = storage::read_json(&self.dir.join(TUNNEL))?.unwrap_or_default();
         let out = self.output(path, op, &["list", "-j"], 15).await?;
         let result = out.json();

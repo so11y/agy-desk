@@ -27,7 +27,7 @@ export function Topbar() {
   const started = useGateway(s => (s.snapshot?.agy.messages.length ?? 0) > 0);
   const ready = useGateway(s => connected(s.snapshot?.agy.status));
   const workspace = ready && started ? workspaceLabel(cwd, projects) : '';
-  const heading = ready ? title || '新对话' : 'Agy Desk';
+  const heading = ready ? title || '新对话' : 'Agy Up';
   const shortTier = ['Ultra', 'Pro', 'Enterprise', 'Team', 'Free'].find(t => tier?.toLowerCase().includes(t.toLowerCase()));
   return <>
     <header className="topbar">

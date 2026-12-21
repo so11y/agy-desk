@@ -20,10 +20,10 @@ use tokio::{
 };
 use types::*;
 
-const PROJECTS: &str = "agy-desk-projects.json";
-const ARCHIVED: &str = "agy-desk-archived.json";
-const DELETED: &str = "agy-desk-deleted.json";
-const SETTINGS: &str = "agy-desk-settings.json";
+const PROJECTS: &str = "agy-up-projects.json";
+const ARCHIVED: &str = "agy-up-archived.json";
+const DELETED: &str = "agy-up-deleted.json";
+const SETTINGS: &str = "agy-up-settings.json";
 
 pub(crate) fn session_key(id: &str) -> String {
     uuid::Uuid::parse_str(id).map_or_else(|_| id.to_owned(), |uuid| uuid.to_string())
@@ -682,7 +682,7 @@ impl Hub {
 
     fn spawn_agent(&self, s: &mut Inner, path: &Path, cwd: &str) -> Result<()> {
         let (mut child, job) =
-            ChildJob::spawn(path, &["acp", "--app-data-dir", "agy-desk"], Some(cwd))?;
+            ChildJob::spawn(path, &["acp", "--app-data-dir", "agy-up"], Some(cwd))?;
         let input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let mut stderr = child.stderr.take().unwrap();
@@ -958,7 +958,7 @@ impl Hub {
                         json!({
                             "protocolVersion": 1,
                             "clientCapabilities": {},
-                            "clientInfo": {"name": "agy-desk", "version": env!("CARGO_PKG_VERSION")}
+                            "clientInfo": {"name": "agy-up", "version": env!("CARGO_PKG_VERSION")}
                         }),
                     )?;
                     (cwd, ticket)
