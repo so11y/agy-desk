@@ -16,9 +16,9 @@
         "title": "Agy Desk · 远程连接器",
         "url": "desktop.html",
         "width": 820,
-        "height": 640,
+        "height": 590,
         "minWidth": 760,
-        "minHeight": 580,
+        "minHeight": 540,
         "resizable": true,
         "center": true
       }

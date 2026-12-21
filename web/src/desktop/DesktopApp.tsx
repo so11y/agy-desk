@@ -340,7 +340,7 @@ export function DesktopApp() {
 
       {/* Main Two-Column Console */}
       <main className="flex-1 overflow-y-auto p-5">
-        <div className="flex gap-5 items-stretch min-h-full">
+        <div className="flex gap-5 items-start">
           {/* Left Column */}
           <div className="flex-1 flex flex-col gap-4 min-w-0">
             <section className="rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col gap-3">
@@ -432,7 +432,7 @@ export function DesktopApp() {
           </div>
 
           {/* Right Column */}
-          <aside className="w-[340px] shrink-0 rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col justify-between gap-3.5">
+          <aside className="w-[340px] shrink-0 rounded-2xl bg-white border border-[#E6E8EE] p-4 flex flex-col gap-3.5">
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-[#8C94A3]">手机扫码连接</span>

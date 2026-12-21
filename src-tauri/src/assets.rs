@@ -80,7 +80,7 @@ pub fn load() -> io::Result<Assets> {
     );
     let mut pending = vec!["index.html"];
     let mut seen = HashSet::new();
-    let mut names = vec!["assets/gemini.svg"];
+    let mut names = vec!["assets/gemini.svg", "assets/icon.png"];
     while let Some(key) = pending.pop() {
         if !seen.insert(key) {
             continue;
@@ -143,6 +143,7 @@ mod tests {
         let map = load().unwrap();
         assert_eq!(map["/"].cache, "no-store");
         assert_eq!(map["/assets/gemini.svg"].cache, "no-store");
+        assert_eq!(map["/assets/icon.png"].cache, "no-store");
         assert!(map.keys().any(|k| k.starts_with("/assets/markdown-")));
         assert!(map
             .iter()
