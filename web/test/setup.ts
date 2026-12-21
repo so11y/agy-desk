@@ -1,9 +1,9 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup } from '@testing-library/react';
 import { afterEach, beforeEach, vi } from 'vitest';
-import { useGateway } from '../src/stores/gatewayStore';
-import { useComposer } from '../src/stores/composerStore';
-import { useUi } from '../src/stores/uiStore';
+import { useGateway } from '../src/chat/stores/gatewayStore';
+import { useComposer } from '../src/chat/stores/composerStore';
+import { useUi } from '../src/chat/stores/uiStore';
 
 beforeEach(() => {
   vi.stubGlobal('innerWidth', 1024);

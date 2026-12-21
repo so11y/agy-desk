@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import { marked } from 'marked';
-import { Timeline } from '../src/components/Timeline';
-import { completedMarkdown, renderMarkdown } from '../src/lib/markdown';
-import { useGateway } from '../src/stores/gatewayStore';
-import type { Message, TextBlock } from '../src/types/gateway';
+import { Timeline } from '../src/chat/components/Timeline';
+import { completedMarkdown, renderMarkdown } from '../src/chat/lib/markdown';
+import { useGateway } from '../src/chat/stores/gatewayStore';
+import type { Message, TextBlock } from '../src/chat/types/gateway';
 import { attachment, publish, snapshot } from './fixtures';
 
 const base: Message = { id: 'm', role: 'assistant', text: '', blocks: [], createdAt: 1 };

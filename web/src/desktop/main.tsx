@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import './styles/desktop.css';
-import { DesktopApp } from './desktop/DesktopApp';
+import './desktop.css';
+import { DesktopApp } from './DesktopApp';
 
 createRoot(document.getElementById('root')!).render(<DesktopApp />);

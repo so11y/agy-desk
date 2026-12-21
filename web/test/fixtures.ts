@@ -1,7 +1,7 @@
 import { act } from '@testing-library/react';
 import { vi } from 'vitest';
-import { useGateway } from '../src/stores/gatewayStore';
-import type { AgentState, Attachment, Snapshot } from '../src/types/gateway';
+import { useGateway } from '../src/chat/stores/gatewayStore';
+import type { AgentState, Attachment, Snapshot } from '../src/chat/types/gateway';
 
 export function snapshot(revision = 1, overrides: Partial<AgentState> = {}): Snapshot {
   return {

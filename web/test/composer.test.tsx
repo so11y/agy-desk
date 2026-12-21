@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { Composer } from '../src/components/Composer';
-import { Topbar } from '../src/components/Topbar';
-import { useComposer } from '../src/stores/composerStore';
-import { useGateway } from '../src/stores/gatewayStore';
+import { Composer } from '../src/chat/components/Composer';
+import { Topbar } from '../src/chat/components/Topbar';
+import { useComposer } from '../src/chat/stores/composerStore';
+import { useGateway } from '../src/chat/stores/gatewayStore';
 import { mockTransport, photo, publish, snapshot, attachment } from './fixtures';
 
 function composer(busy = false) {

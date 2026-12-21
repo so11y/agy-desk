@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
-import { App } from '../src/App';
-import { useComposer } from '../src/stores/composerStore';
-import { useGateway } from '../src/stores/gatewayStore';
-import { readCollapsed, useUi } from '../src/stores/uiStore';
+import { App } from '../src/chat/App';
+import { useComposer } from '../src/chat/stores/composerStore';
+import { useGateway } from '../src/chat/stores/gatewayStore';
+import { readCollapsed, useUi } from '../src/chat/stores/uiStore';
 import { mockTransport, photo, snapshot } from './fixtures';
 
 async function start(initial = snapshot()) {

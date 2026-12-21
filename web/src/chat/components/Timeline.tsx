@@ -1,7 +1,7 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown, Check, Copy } from 'lucide-react';
 import { action } from '../api/client';
-import { copyTextReliable } from '../lib/clipboard';
+import { copyTextReliable } from '../../shared/clipboard';
 import { completedMarkdown, renderMarkdown } from '../lib/markdown';
 import { formatTime } from '../lib/time';
 import { useComposer } from '../stores/composerStore';

@@ -5,7 +5,7 @@ import { openUrl } from '@tauri-apps/plugin-opener';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { ArrowDownToLine, RefreshCw } from 'lucide-react';
-import { copyTextReliable } from '../lib/clipboard';
+import { copyTextReliable } from '../shared/clipboard';
 
 export interface DesktopAgentItem {
   id: string;
