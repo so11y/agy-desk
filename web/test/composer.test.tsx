@@ -294,3 +294,11 @@ it('a late submission cannot unlock a newer submission even after switching back
   expect(useComposer.getState().submitting).toBeNull();
   expect(input).toHaveValue('');
 });
+
+it('allows up to 20 attachments per message and rejects the 21st', () => {
+  const { pick } = composer();
+  const batch = Array.from({ length: 21 }, (_, i) => new File(['x'], `file-${i}.txt`, { type: 'text/plain' }));
+  pick(...batch);
+  expect(useComposer.getState().drafts).toHaveLength(20);
+  expect(screen.getByRole('alert')).toHaveTextContent('每条消息最多 20 个附件');
+});

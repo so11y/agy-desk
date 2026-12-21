@@ -476,8 +476,8 @@ impl Store {
         session: &str,
         caps: &Value,
     ) -> Result<Vec<Attachment>> {
-        if ids.len() > 5 {
-            return Err(Error::new(413, "每条消息最多 5 个附件"));
+        if ids.len() > 20 {
+            return Err(Error::new(413, "每条消息最多 20 个附件"));
         }
         if ids.iter().collect::<HashSet<_>>().len() != ids.len() {
             return Err(Error::bad("附件重复"));

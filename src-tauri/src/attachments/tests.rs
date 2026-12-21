@@ -223,6 +223,10 @@ async fn client_start_active_byte_and_message_limits() {
         put(&store, "b", b"x").await,
         put(&store, "c", b"x").await,
     ];
+    let mut twenty = Vec::with_capacity(20);
+    for i in 0..20 {
+        twenty.push(put(&store, &format!("f{i}.txt"), b"x").await);
+    }
     let mut s = store.lock();
     for f in &files {
         s.entries.get_mut(&f.id).unwrap().info.size = 8 * MIB;
@@ -232,7 +236,11 @@ async fn client_start_active_byte_and_message_limits() {
         413
     );
     assert_eq!(
-        s.claim(&vec!["x".into(); 6], "s", &Value::Null)
+        s.claim(&ids(&twenty), "s", &Value::Null).unwrap().len(),
+        20
+    );
+    assert_eq!(
+        s.claim(&vec!["x".into(); 21], "s", &Value::Null)
             .unwrap_err()
             .status,
         413

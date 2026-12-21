@@ -73,7 +73,7 @@ export const useComposer = create<Composer>((set, get) => ({
     const drafts = get().drafts.slice();
     let total = drafts.reduce((sum, draft) => sum + draft.file.size, 0);
     for (const file of files) {
-      if (drafts.length >= 5) { reportError('每条消息最多 5 个附件'); break; }
+      if (drafts.length >= 20) { reportError('每条消息最多 20 个附件'); break; }
       if (file.size > 10 * MiB) { reportError('单个附件不能超过 10 MiB'); continue; }
       if (total + file.size > 20 * MiB) { reportError('附件总大小不能超过 20 MiB'); continue; }
       total += file.size;
