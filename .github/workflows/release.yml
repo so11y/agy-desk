@@ -62,7 +62,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: .
-          tauriScript: npm --prefix web exec tauri --
+          tauriScript: node web/node_modules/@tauri-apps/cli/tauri.js
           tagName: v__VERSION__
           releaseName: 'Agy Desk v__VERSION__'
           releaseBody: 'Agy Desk Windows x64 Tauri v2 release (standalone installer + auto-update).'
