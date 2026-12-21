@@ -1,6 +1,23 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
+
+// Keep measured dimensions in stylesheet rules so elements have no inline styles.
+export function useLayoutRule(selector: ':root' | '#promptInput') {
+  const [sheet] = useState(() => {
+    const sheet = new CSSStyleSheet();
+    sheet.insertRule(selector + ' {}', 0);
+    return sheet;
+  });
+  useLayoutEffect(() => {
+    document.adoptedStyleSheets = [...(document.adoptedStyleSheets ?? []), sheet];
+    return () => {
+      document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+    };
+  }, [sheet]);
+  return (sheet.cssRules[0] as CSSStyleRule).style;
+}
 
 export function useVisualViewport() {
+  const viewport = useLayoutRule(':root');
   useLayoutEffect(() => {
     const messages = document.getElementById('messages')!;
     const input = document.getElementById('promptInput')!;
@@ -25,8 +42,8 @@ export function useVisualViewport() {
       } else {
         baselineHeight = Math.max(baselineHeight, h);
       }
-      document.documentElement.style.setProperty('--visible-height', h + 'px');
-      document.documentElement.style.setProperty('--visible-top', top + 'px');
+      viewport.setProperty('--visible-height', h + 'px');
+      viewport.setProperty('--visible-top', top + 'px');
       const kbOpen = Boolean(editable && baselineHeight - h > 120);
       const wasOpen = document.body.classList.contains('kb-open');
       document.body.classList.toggle('kb-open', kbOpen);
@@ -64,5 +81,5 @@ export function useVisualViewport() {
       clearTimeout(blurTimer);
       cancelAnimationFrame(frame);
     };
-  }, []);
+  }, [viewport]);
 }

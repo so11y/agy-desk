@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { ArrowUp, Square } from 'lucide-react';
 import { action } from '../api/client';
+import { useLayoutRule } from '../hooks/useVisualViewport';
 import { hasFailed, useComposer } from '../stores/composerStore';
 import { useGateway } from '../stores/gatewayStore';
 import { connected } from '../types/gateway';
@@ -13,11 +14,12 @@ import { WorkspaceBar } from './WorkspaceBar';
 function PromptInput({ allowFiles }: { allowFiles: boolean }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const text = useComposer(s => s.text);
+  const prompt = useLayoutRule('#promptInput');
   useLayoutEffect(() => {
     const el = input.current!;
-    el.style.height = 'auto';
-    el.style.height = Math.min(el.scrollHeight, 120) + 'px';
-  }, [text]);
+    prompt.height = 'auto';
+    prompt.height = Math.min(el.scrollHeight, 120) + 'px';
+  }, [text, prompt]);
 
   useEffect(() => {
     const el = input.current!;

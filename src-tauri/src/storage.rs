@@ -27,6 +27,34 @@ pub fn check_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+// Reject remote paths before any metadata lookup. Check from the drive root
+// downwards so no lookup traverses an unchecked junction.
+pub fn check_local_dir(path: &Path) -> io::Result<()> {
+    if !path.is_absolute() {
+        return Err(io::Error::other("需要本机绝对路径"));
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return Err(io::Error::other("无效的盘符"));
+        };
+        let Prefix::Disk(drive) = prefix.kind() else {
+            return Err(io::Error::other("不支持网络或设备路径"));
+        };
+        let root = [drive as u16, 58, 92, 0];
+        // SAFETY: root is a NUL-terminated drive root.
+        if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) {
+            return Err(io::Error::other("不支持网络驱动器"));
+        }
+    }
+    for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        check_dir(dir)?;
+    }
+    Ok(())
+}
+
 pub fn ensure_dir(path: &Path) -> io::Result<()> {
     if let Some(p) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         ensure_dir(p)?;

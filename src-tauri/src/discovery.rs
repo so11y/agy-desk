@@ -164,23 +164,36 @@ fn read_project_dir(path: &Path) -> Option<String> {
 }
 
 pub fn git_branch(dir: &Path) -> Option<String> {
+    use crate::storage;
+    use std::io::Read;
+    fn read(path: &Path) -> Option<String> {
+        let mut text = String::new();
+        storage::open_regular(path)
+            .ok()?
+            .take(8193)
+            .read_to_string(&mut text)
+            .ok()?;
+        (text.len() <= 8192).then_some(text)
+    }
+    storage::check_local_dir(dir).ok()?;
     let dot_git = dir.join(".git");
-    let head_path = if dot_git.is_dir() {
-        dot_git.join("HEAD")
-    } else if dot_git.is_file() {
-        let pointer = std::fs::read_to_string(&dot_git).ok()?;
-        let gitdir = pointer.trim().strip_prefix("gitdir:")?.trim();
-        let resolved = Path::new(gitdir);
-        let full = if resolved.is_absolute() {
-            resolved.to_path_buf()
-        } else {
-            dir.join(resolved)
-        };
-        full.join("HEAD")
+    let git_dir = if storage::check_dir(&dot_git).is_ok() {
+        dot_git
     } else {
-        return None;
+        let pointer = read(&dot_git)?;
+        let gitdir = pointer.trim().strip_prefix("gitdir:")?.trim();
+        if gitdir.is_empty()
+            || gitdir.starts_with("//")
+            || gitdir.starts_with(r"\\")
+            || gitdir.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let full = dir.join(gitdir);
+        storage::check_local_dir(&full).ok()?;
+        full
     };
-    let head = std::fs::read_to_string(head_path).ok()?;
+    let head = read(&git_dir.join("HEAD"))?;
     let trimmed = head.trim();
     if let Some(branch) = trimmed.strip_prefix("ref: refs/heads/") {
         Some(branch.to_owned())
@@ -209,6 +222,50 @@ fn folder_uri_to_dir(uri: &str) -> Option<String> {
     candidate
         .is_dir()
         .then(|| candidate.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+#[test]
+fn worktree_gitdir_requires_local_ancestors_and_a_regular_head() {
+    let tmp = crate::fixture();
+    let worktree = tmp.path().join("worktree");
+    let target = tmp.path().join("repo").join("metadata");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&target).unwrap();
+    let pointer = worktree.join(".git");
+    let head = target.join("HEAD");
+    std::fs::write(&head, "ref: refs/heads/worktree/example\n").unwrap();
+    for path in [Path::new("../repo/metadata"), target.as_path()] {
+        std::fs::write(&pointer, format!("gitdir: {}\n", path.display())).unwrap();
+        assert_eq!(git_branch(&worktree).as_deref(), Some("worktree/example"));
+    }
+    std::fs::write(&head, "0123456789abcdef\n").unwrap();
+    assert_eq!(git_branch(&worktree).as_deref(), Some("0123456"));
+    for path in [
+        r"\\server\share\metadata",
+        "//server/share/metadata",
+        r"\\?\UNC\server\share",
+        "",
+    ] {
+        std::fs::write(&pointer, format!("gitdir: {path}")).unwrap();
+        assert_eq!(git_branch(&worktree), None);
+    }
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd.exe")
+        .current_dir(tmp.path())
+        .args(["/d", "/c", "mklink", "/J", "alias", "repo"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tmp.path().join("repo"), tmp.path().join("alias")).unwrap();
+    std::fs::write(&pointer, "gitdir: ../alias/metadata").unwrap();
+    assert_eq!(git_branch(&worktree), None);
+    std::fs::write(&pointer, "gitdir: ../repo/metadata").unwrap();
+    std::fs::remove_file(&head).unwrap();
+    std::fs::create_dir(&head).unwrap();
+    assert_eq!(git_branch(&worktree), None);
 }
 
 #[cfg(test)]

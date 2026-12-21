@@ -103,7 +103,7 @@ body.kb-open .composer-frame {
   padding: 3px;
   border-radius: 22px;
 }
-body.kb-open .composer-context-bar { display: none; }
+body.kb-open .composer-context-bar:not(:has(.workspace-menu)) { display: none; }
 
 .composer-context-bar {
   position: relative;

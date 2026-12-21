@@ -1,4 +1,12 @@
 use super::*;
+use crate::attachments::MediaScope;
+
+impl SessionBuffer {
+    fn update(&mut self, update: &Value, replay: bool, busy: bool, scope: &MediaScope) {
+        let media = PreparedMedia::prepare(update, scope, self.markdown_snapshot(update));
+        self.apply_update(update, replay, busy, media);
+    }
+}
 
 #[tokio::test]
 async fn ndjson_interleaves_split_updates_and_permission_with_prompt() {
@@ -393,7 +401,10 @@ async fn ask_turbo_and_request_cancellation() {
 #[test]
 fn block_merging_preview_limits_and_history() {
     let dir = crate::fixture();
-    let media = Attachments::new(dir.path().join("store")).unwrap();
+    let media =
+        Attachments::new(dir.path().join("store"))
+            .unwrap()
+            .scope(dir.path(), dir.path(), "s");
     let mut b = SessionBuffer::default();
     for kind in [
         "agent_thought_chunk",
@@ -469,7 +480,10 @@ fn literal_percent_paths_and_last_block_merge() {
         p.to_str().unwrap()
     );
     let dir = crate::fixture();
-    let media = Attachments::new(dir.path().join("store")).unwrap();
+    let media =
+        Attachments::new(dir.path().join("store"))
+            .unwrap()
+            .scope(dir.path(), dir.path(), "s");
     let mut b = SessionBuffer::default();
     for i in 0..127 {
         b.update(
@@ -518,7 +532,8 @@ async fn pin_failure_preserves_the_new_session_and_reports_warning() {
 #[test]
 fn image_chunks_and_tool_images_use_urls_in_snapshots() {
     let tmp = crate::fixture();
-    let media = Attachments::new(tmp.path().join("store")).unwrap();
+    let store = Attachments::new(tmp.path().join("store")).unwrap();
+    let media = store.scope(tmp.path(), tmp.path(), "s");
     let mut b = SessionBuffer::default();
     let image = json!({"type":"image","mimeType":"image/png","data":"R0lGODlh","alt":"example"});
     b.update(
@@ -557,7 +572,7 @@ fn image_chunks_and_tool_images_use_urls_in_snapshots() {
     let block = &snapshot[1]["blocks"][0];
     assert_eq!(block["type"], "image");
     assert_eq!(block["mimeType"], "image/gif");
-    assert!(media
+    assert!(store
         .open_image(
             block["url"]
                 .as_str()
@@ -714,4 +729,379 @@ async fn sync_projects_and_git_branch_are_reflected_in_snapshot() {
 
     let snap = hub.snapshot();
     assert_eq!(snap["branch"], "feat/ui");
+}
+
+const SID: &str = "dfb8d112-5152-4be9-a4e5-c02d4369dd39";
+
+fn load_session(session: &str) -> Change {
+    Change::Load {
+        session: session.into(),
+        cwd: String::new(),
+        title: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn active_delete_is_canonical_and_keeps_the_same_connection_usable() {
+    for action in ["new", "workspace", "load"] {
+        let (tmp, hub, mut rx) = setup();
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&other).unwrap();
+        let upper = SID.to_uppercase();
+        let dir = {
+            let mut s = hub.lock();
+            s.session = Some(SID.into());
+            s.sessions
+                .push(json!({"sessionId":upper, "cwd":tmp.path()}));
+            s.archived.insert(upper.clone());
+            s.dir.clone()
+        };
+        let db = dir.join("conversations").join(format!("{SID}.db"));
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        std::fs::write(&db, b"db").unwrap();
+        hub.delete_session(&upper).await.unwrap();
+        assert!(!db.exists());
+        assert_eq!(
+            storage::read_json(&dir.join(DELETED)).unwrap().unwrap(),
+            json!([SID])
+        );
+        assert_eq!(hub.snapshot()["status"], "connected");
+        assert!(hub.session().is_empty());
+        assert!(hub.lock().archived.is_empty());
+        assert!(hub.lock().sessions.is_empty());
+        for id in [upper, SID.replace('-', "")] {
+            assert_eq!(hub.change(load_session(&id)).await.unwrap_err().status, 409);
+        }
+        assert!(hub
+            .change(Change::Config {
+                session: "".into(),
+                config: "mode".into(),
+                value: "ask".into()
+            })
+            .await
+            .is_err());
+        assert!(rx.try_recv().is_err());
+        let op = match action {
+            "workspace" => Change::New(other.to_string_lossy().into_owned()),
+            "load" => load_session("saved"),
+            _ => Change::New(String::new()),
+        };
+        let h = hub.clone();
+        let task = tokio::spawn(async move { h.change(op).await });
+        let req = next(
+            &mut rx,
+            if action == "load" {
+                "session/load"
+            } else {
+                "session/new"
+            },
+        )
+        .await;
+        if action == "workspace" {
+            assert_eq!(req["params"]["cwd"], json!(other));
+        }
+        reply(&hub, &req, json!({"sessionId":"fresh"}));
+        let target = if action == "load" { "saved" } else { "fresh" };
+        // No yield between the reply and notification: the reader must have
+        // started buffering even if transition() has not resumed yet.
+        update(
+            &hub,
+            target,
+            json!({"sessionUpdate":"session_info_update","title":"just arrived"}),
+        );
+        task.await.unwrap().unwrap();
+        assert_eq!(hub.session(), target);
+        assert_eq!(hub.snapshot()["sessionTitle"], "just arrived");
+        hub.prompt(&json!({"text":"still connected"})).unwrap();
+        next(&mut rx, "session/prompt").await;
+        hub.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn failed_media_cleanup_returns_an_error_without_tombstoning() {
+    let (tmp, hub, _rx) = setup();
+    hub.lock().session = Some(SID.into());
+    let store = hub.lock().attachments.clone();
+    let scope = store.scope(tmp.path(), tmp.path(), SID);
+    let image = scope.register_image(&json!({"data":"R0lGODlh"})).unwrap();
+    let id = image["id"].as_str().unwrap();
+    let extra = tmp.path().join("files").join(id).join("unowned");
+    std::fs::write(&extra, b"leave this alone").unwrap();
+    assert_eq!(hub.delete_session(SID).await.unwrap_err().status, 500);
+    assert!(extra.is_file());
+    assert!(store.open_image(id).is_none());
+    assert_eq!(hub.session(), SID);
+    assert!(!hub.lock().dir.join(DELETED).exists());
+    std::fs::remove_file(extra).unwrap();
+    hub.delete_session(SID).await.unwrap();
+    assert!(hub.session().is_empty());
+}
+
+#[tokio::test]
+async fn update_releases_the_hub_during_registration_and_rechecks_its_target() {
+    for disconnect in [false, true] {
+        let (_tmp, hub, mut rx) = setup();
+        hub.prompt(&json!({"text":"image"})).unwrap();
+        next(&mut rx, "session/prompt").await;
+        let store = hub.lock().attachments.clone();
+        let count = store.handle_count();
+        let guard = store.lock();
+        let reader = hub.clone();
+        let worker = std::thread::spawn(move || {
+            update(
+                &reader,
+                "s",
+                json!({"sessionUpdate":"agent_message_chunk","content":{"type":"image","data":"R0lGODlh"}}),
+            );
+        });
+        // The scope owns a new store handle before it waits on the store lock.
+        let start = std::time::Instant::now();
+        loop {
+            if store.handle_count() > count {
+                if let Ok(mut s) = hub.0.try_lock() {
+                    if disconnect {
+                        s.generation += 1;
+                    } else {
+                        s.session = Some("other".into());
+                    }
+                    break;
+                }
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(3),
+                "media I/O held the Hub mutex"
+            );
+            std::thread::yield_now();
+        }
+        drop(guard);
+        worker.join().unwrap();
+        assert_eq!(hub.snapshot()["messages"][1]["blocks"], json!([]));
+        hub.shutdown();
+    }
+}
+
+#[tokio::test]
+async fn failed_delete_keeps_the_session_visible_and_retryable() {
+    let (_tmp, hub, mut rx) = setup();
+    hub.lock().session = Some(SID.to_uppercase());
+    let dir = hub.lock().dir.clone();
+    let db = dir.join("conversations").join(format!("{SID}.db"));
+    std::fs::create_dir_all(&db).unwrap();
+    hub.archive(SID, true).unwrap();
+    hub.lock().sessions.push(json!({"sessionId":SID}));
+    assert_eq!(hub.delete_session(SID).await.unwrap_err().status, 500);
+    assert!(!hub.lock().transitioning);
+    assert_eq!(hub.session(), SID.to_uppercase());
+    assert_eq!(hub.snapshot()["archivedSessions"][0]["sessionId"], SID);
+    assert!(!dir.join(DELETED).exists());
+    assert!(hub.lock().deleted.is_empty());
+    std::fs::remove_dir(&db).unwrap();
+    hub.prompt(&json!({"text":"busy"})).unwrap();
+    let request = next(&mut rx, "session/prompt").await;
+    assert_eq!(hub.delete_session(SID).await.unwrap_err().status, 409);
+    reply(&hub, &request, json!({"stopReason":"end_turn"}));
+    next(&mut rx, "session/list").await;
+    hub.delete_session(SID).await.unwrap();
+    assert!(hub.session().is_empty());
+}
+
+#[tokio::test]
+async fn deleting_a_session_revokes_local_inline_and_uploaded_images() {
+    let (tmp, hub, mut rx) = setup();
+    hub.lock().session = Some(SID.into());
+    let store = hub.lock().attachments.clone();
+    let mut upload = store.begin("upload.gif", SID, "test".into()).unwrap();
+    upload.write(b"GIF89a-upload").await.unwrap();
+    let upload_info = upload.finish().await.unwrap();
+    upload.commit();
+    hub.prompt(&json!({"attachmentIds":[upload_info.id]}))
+        .unwrap();
+    let request = next(&mut rx, "session/prompt").await;
+    let local = tmp.path().join("reference.gif");
+    std::fs::write(&local, b"GIF89a-local").unwrap();
+    for content in [
+        json!({"type":"image","data":"R0lGODlh"}),
+        json!({"type":"image","uri":local}),
+    ] {
+        update(
+            &hub,
+            SID,
+            json!({"sessionUpdate":"agent_message_chunk","content":content}),
+        );
+    }
+    reply(&hub, &request, json!({"stopReason":"end_turn"}));
+    next(&mut rx, "session/list").await;
+    let snapshot = hub.snapshot();
+    let blocks = snapshot["messages"][1]["blocks"].as_array().unwrap();
+    assert_eq!(blocks.len(), 2);
+    let mut ids = vec![upload_info.id.as_str()];
+    ids.extend(
+        blocks
+            .iter()
+            .map(|b| b["url"].as_str().unwrap().trim_start_matches("/api/media/")),
+    );
+    assert!(ids.iter().all(|id| store.open_image(id).is_some()));
+    hub.delete_session(&SID.to_uppercase()).await.unwrap();
+    assert!(ids.iter().all(|id| store.open_image(id).is_none()));
+    assert!(local.is_file());
+    assert_eq!(
+        std::fs::read_dir(tmp.path().join("files")).unwrap().count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn hydration_keeps_late_updates_ordered_and_the_hub_available() {
+    let (tmp, hub, mut rx) = setup();
+    let h = hub.clone();
+    let task = tokio::spawn(async move { h.change(load_session(SID)).await });
+    let req = next(&mut rx, "session/load").await;
+    let path = tmp.path().join("photo.gif");
+    std::fs::write(&path, b"GIF89a").unwrap();
+    let text = format!("![photo]({})", url::Url::from_file_path(path).unwrap());
+    update(
+        &hub,
+        SID,
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}),
+    );
+    let store = hub.lock().attachments.clone();
+    let (locked, wait_locked) = oneshot::channel();
+    let (release, wait_release) = std::sync::mpsc::channel();
+    let blocker = tokio::task::spawn_blocking(move || {
+        let _guard = store.lock();
+        locked.send(()).unwrap();
+        wait_release.recv_timeout(Duration::from_secs(5)).unwrap();
+    });
+    wait_locked.await.unwrap();
+    reply(&hub, &req, json!({}));
+    timeout(Duration::from_secs(2), async {
+        while hub
+            .lock()
+            .replay
+            .as_ref()
+            .is_none_or(|r| r.pending.is_none() || !r.stage.messages.is_empty())
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(hub.delete_session(SID).await.unwrap_err().status, 409);
+    update(
+        &hub,
+        SID,
+        json!({"sessionUpdate":"session_info_update","title":"late"}),
+    );
+    for chunk in ["one", "two"] {
+        update(
+            &hub,
+            SID,
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":chunk}}),
+        );
+    }
+    update(
+        &hub,
+        SID,
+        json!({"sessionUpdate":"tool_call","toolCallId":"t","content":[{"type":"image","data":"R0lGODlh"}]}),
+    );
+    assert_eq!(hub.snapshot()["messages"], json!([]));
+    release.send(()).unwrap();
+    blocker.await.unwrap();
+    task.await.unwrap().unwrap();
+    let snapshot = hub.snapshot();
+    assert_eq!(snapshot["sessionTitle"], "late");
+    assert_eq!(snapshot["messages"][0]["text"], format!("{text}onetwo"));
+    assert!(snapshot["messages"][0]["blocks"][1]["images"][0]["url"].is_string());
+}
+
+#[test]
+fn trimmed_replay_uses_original_user_ordinals_and_enriches_existing_images() {
+    let (tmp, hub, _rx) = setup();
+    let dir = hub.lock().dir.clone();
+    let media = hub.lock().attachments.scope(tmp.path(), &dir, SID);
+    let logs = dir.join("brain").join(SID).join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let mut stage = SessionBuffer::default();
+    let mut lines = Vec::new();
+    for i in 0..122 {
+        stage.update(&json!({"sessionUpdate":"user_message_chunk","messageId":i,"content":{"type":"text","text":i.to_string()}}),true,false,&media);
+        let mut images = Vec::new();
+        if matches!(i, 0 | 2 | 121) {
+            for n in 0..if i == 121 { 3 } else { 1 } {
+                let file = tmp.path().join(format!("{i}-{n}.gif"));
+                std::fs::write(&file, b"GIF89a").unwrap();
+                images.push(json!({"uri":file,"mime_type":"image/gif"}));
+            }
+        }
+        lines.push(json!({"type":"USER_INPUT","media":images}).to_string());
+    }
+    for content in [
+        json!({"type":"audio"}),
+        json!({"type":"image","data":"R0lGODlh","name":"inline.gif"}),
+        json!({"type":"image","name":"placeholder.gif"}),
+    ] {
+        stage.update(
+            &json!({"sessionUpdate":"user_message_chunk","messageId":121,"content":content}),
+            true,
+            false,
+            &media,
+        );
+    }
+    std::fs::write(logs.join("transcript.jsonl"), lines.join("\n")).unwrap();
+    let original = stage.messages.last().unwrap().attachments.clone().unwrap();
+    for _ in 0..2 {
+        stage.hydrate_replayed_user_media(&dir, SID, &media);
+        assert_eq!(stage.messages.len(), 120);
+        assert_eq!(stage.messages[0].text, "2");
+        assert_eq!(
+            stage.messages[0].attachments.as_ref().unwrap()[0]["name"],
+            "2-0.gif"
+        );
+        let files = stage.messages.last().unwrap().attachments.as_ref().unwrap();
+        assert_eq!(files.len(), 4);
+        assert_eq!(files[0]["kind"], "audio");
+        assert_eq!(files[1], original[1]);
+        assert_eq!(files[2]["id"], original[2]["id"]);
+        assert!(files[2]["previewUrl"].is_string());
+        assert_eq!(files[3]["name"], "121-2.gif");
+    }
+    assert!(!json!(stage.messages)
+        .to_string()
+        .contains("replayUserOrdinal"));
+}
+
+#[test]
+fn app_projects_reconcile_in_preferred_order_without_persisting_or_switching() {
+    let (tmp, hub, _rx) = setup();
+    let [a, b, pin] = ["aaa", "bbb", "pin"].map(|name| {
+        let path = tmp.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        path.to_string_lossy().into_owned()
+    });
+    let original = hub.snapshot()["cwd"].clone();
+    hub.sync_projects(vec![a.clone(), b.clone(), a.clone()]);
+    hub.project(&pin, true).unwrap();
+    hub.lock().pin(&a).unwrap();
+    hub.sync_projects(vec![b.clone(), a.clone()]);
+    assert_eq!(hub.lock().default_cwd, b);
+    assert_eq!(hub.snapshot()["cwd"], original);
+    assert_eq!(hub.session(), "s");
+    let snap = hub.snapshot();
+    assert_eq!(snap["projects"][1]["cwd"], b);
+    assert_eq!(snap["projects"][2]["cwd"], a);
+    let path = hub.lock().dir.join(PROJECTS);
+    assert_eq!(storage::read_json(&path).unwrap().unwrap(), json!([pin]));
+    hub.sync_projects(vec![a.clone()]);
+    assert!(!hub.snapshot()["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p["cwd"] == b));
+    hub.disconnect().unwrap();
+    hub.sync_projects(vec![b.clone()]);
+    assert_eq!(hub.snapshot()["cwd"], b);
+    hub.sync_projects(vec![]);
+    assert_eq!(hub.snapshot()["cwd"], pin);
+    assert_eq!(hub.snapshot()["projects"].as_array().unwrap().len(), 1);
 }

@@ -426,6 +426,7 @@ async fn media_requires_current_pairing_and_registered_id() {
     let image = f
         .state
         .attachments
+        .scope(std::path::Path::new(""), std::path::Path::new(""), "s")
         .register_image(&json!({"data":"R0lGODlh","name":"测试.gif"}))
         .unwrap();
     let path = image["url"].as_str().unwrap();

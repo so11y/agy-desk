@@ -96,10 +96,16 @@ const MessageRow = memo(function MessageRow({ message, follow }: { message: Mess
 
 function Welcome() {
   const status = useGateway(s => s.snapshot?.agy.status);
+  const sessionId = useGateway(s => s.snapshot?.agy.sessionId);
+  const cwd = useGateway(s => s.snapshot?.agy.cwd || '');
   const online = useGateway(s => s.online);
   return <div className="empty-state">
-    {connected(status) ? <>
+    {connected(status) ? sessionId ? <>
       <h2>你好，Antigravity 已就绪</h2><p>点击下方模型可随时切换 Gemini / Claude 与思考强度。</p>
+    </> : <>
+      <h2>当前会话已删除</h2><p>选择工作区或点击下方按钮开启新对话。</p>
+      <button className="primary" disabled={!online || status !== 'connected'}
+        onClick={() => void action('/api/session/new', { cwd })}>新建对话</button>
     </> : <>
       <h2>连接本机 Antigravity</h2><p>点击下方按钮建立 ACP 会话。</p>
       <button className="primary" disabled={!online || !status || status === 'connecting'}

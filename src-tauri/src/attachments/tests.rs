@@ -1,4 +1,9 @@
 use super::*;
+impl Attachments {
+    pub(crate) fn handle_count(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+}
 fn setup() -> (tempfile::TempDir, Attachments) {
     let dir = crate::fixture();
     let store = Attachments::new(dir.path().join("store")).unwrap();
@@ -284,9 +289,10 @@ async fn restart_isolates_debris_and_root_replacement() {
 
 #[tokio::test]
 async fn previews_require_registered_raster_and_expire_with_sent_files() {
-    let (_tmp, store) = setup();
+    let (tmp, store) = setup();
+    let scope = store.scope(tmp.path(), tmp.path(), "s");
     for data in [b"<svg/>".as_slice(), b"hello"] {
-        assert!(store
+        assert!(scope
             .register_image(&json!({"mimeType":"image/png","data":STANDARD.encode(data)}))
             .is_none());
     }
@@ -331,14 +337,15 @@ fn local_markdown_is_read_only_deduplicated_and_checked_again_on_open() {
         .collect::<Vec<_>>()
         .join("\n");
     let mut b = json!({"text":text});
-    store.map_markdown(&mut b);
+    let scope = store.scope(tmp.path(), tmp.path(), "s");
+    scope.map_markdown(&mut b);
     assert_eq!(b["text"], text);
     let url = b["media"][&uri]["url"].as_str().unwrap();
     for target in targets {
         assert_eq!(b["media"][target]["url"], url);
     }
     let mut links = json!({"text":format!("[label]({uri}) {uri} file://server/share/a.png ![x](https://host/a.png)")});
-    store.map_markdown(&mut links);
+    scope.map_markdown(&mut links);
     assert_eq!(links["media"].as_object().unwrap().len(), 1);
     let id = url.strip_prefix("/api/media/").unwrap();
     assert_eq!(store.open_image(id).unwrap().mime, "image/png");
@@ -349,4 +356,105 @@ fn local_markdown_is_read_only_deduplicated_and_checked_again_on_open() {
     s.sweep();
     assert!(s.local_images.is_empty());
     assert_eq!(fs::read(file).unwrap(), b"<svg/>");
+}
+
+#[test]
+fn local_images_stay_inside_the_workspace_session_brain_or_attachment_root() {
+    let (tmp, store) = setup();
+    let cwd = tmp.path().join("work");
+    let dir = tmp.path().join("agy-desk");
+    let session = crate::id();
+    let scope = store.scope(&cwd, &dir, &session);
+    let make_image = |root: PathBuf| {
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("image.gif");
+        fs::write(&path, b"GIF89a").unwrap();
+        Url::from_file_path(path).unwrap().to_string()
+    };
+    let workspace = make_image(cwd.clone());
+    let brain = make_image(dir.join("brain").join(&session));
+    let owned = make_image(tmp.path().join("store"));
+    let other = make_image(dir.join("brain").join(crate::id()));
+    let outside = make_image(tmp.path().join("work-other"));
+    let mut block = json!({"text":format!("````md\n![a]({workspace})\n```\n{workspace}\n````\n~~~text\n{brain}\n~~~\n![a]({other}) {outside}\n![ok]({owned})")});
+    scope.map_markdown(&mut block);
+    assert_eq!(block["media"].as_object().unwrap().len(), 1);
+    assert!(block["media"][&owned]["url"].is_string());
+    assert_eq!(store.lock().local_images.len(), 1);
+    for uri in [workspace, brain, owned] {
+        assert!(scope.register_image(&json!({"uri":uri})).is_some());
+    }
+    for uri in [other, outside, "file://server/share/x.gif".into()] {
+        assert!(scope.register_image(&json!({"uri":uri})).is_none());
+    }
+    let traversal = cwd.join("..").join("work-other").join("image.gif");
+    assert!(scope.register_image(&json!({"uri":traversal})).is_none());
+}
+
+#[test]
+fn inline_images_reuse_exact_bytes_before_quota_and_revoke_per_session() {
+    let (tmp, store) = setup();
+    let session = crate::id();
+    let scope = store.scope(tmp.path(), tmp.path(), &session);
+    let other = store.scope(tmp.path(), tmp.path(), "other");
+    let image = json!({"data":STANDARD.encode(b"GIF89a"),"alt":"first"});
+    let first = scope.register_image(&image).unwrap();
+    let id = first["id"].as_str().unwrap();
+    store.lock().bytes = 500 * MIB;
+    let same = scope
+        .register_image(&json!({"data":"R0lGODlh","alt":"again"}))
+        .unwrap();
+    assert_eq!(same["id"], id);
+    assert_eq!(same["alt"], "again");
+    assert_eq!(store.lock().entries.len(), 1);
+    store.lock().bytes = 6;
+    // Force the same candidate set as a hash collision on equal-length files.
+    store.lock().entries.get_mut(id).unwrap().image_hash = None;
+    let distinct = scope
+        .register_image(&json!({"data":STANDARD.encode(b"GIF87a")}))
+        .unwrap();
+    assert_ne!(distinct["id"], id);
+    let separate = other.register_image(&image).unwrap();
+    let separate = separate["id"].as_str().unwrap();
+    assert_ne!(separate, id);
+    assert_eq!(store.lock().bytes, 18);
+    let file = tmp.path().join("shared.gif");
+    fs::write(&file, b"GIF89a").unwrap();
+    let local = scope.register_image(&json!({"uri":file})).unwrap();
+    let other_local = other.register_image(&json!({"uri":file})).unwrap();
+    store.revoke_session(&session.to_uppercase()).unwrap();
+    assert_eq!(store.lock().bytes, 6);
+    assert!(store.open_image(id).is_none());
+    assert!(store.open_image(local["id"].as_str().unwrap()).is_none());
+    assert!(store.open_image(separate).is_some());
+    assert!(store
+        .open_image(other_local["id"].as_str().unwrap())
+        .is_some());
+    assert!(scope.register_image(&image).is_none());
+    assert!(scope.register_image(&json!({"uri":file})).is_none());
+    assert!(file.exists());
+}
+
+#[tokio::test]
+async fn sent_ownership_survives_restart_and_revocation_invalidates_an_upload() {
+    let (tmp, store) = setup();
+    let session = crate::id();
+    let data = json!({"data":"R0lGODlh"});
+    let first = store
+        .scope(tmp.path(), tmp.path(), &session)
+        .register_image(&data)
+        .unwrap();
+    drop(store);
+    let store = Attachments::new(tmp.path().join("store")).unwrap();
+    let scope = store.scope(tmp.path(), tmp.path(), &session);
+    assert_eq!(scope.register_image(&data).unwrap()["id"], first["id"]);
+    assert_eq!(store.lock().bytes, 6);
+    let mut uploading = store.begin("new.gif", &session, "peer".into()).unwrap();
+    store.revoke_session(&session).unwrap();
+    assert!(uploading.write(b"GIF89a").await.is_err());
+    assert!(uploading.finish().await.is_err());
+    drop(uploading);
+    store.lock().sweep();
+    assert_eq!(store.lock().bytes, 0);
+    assert_eq!(fs::read_dir(tmp.path().join("store")).unwrap().count(), 0);
 }

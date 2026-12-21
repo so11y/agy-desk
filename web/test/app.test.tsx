@@ -159,6 +159,60 @@ it('keeps mode hidden and handles model, approval, permissions and archive actio
   confirm.mockRestore();
 });
 
+it('opens session menus above the history footer and down when there is room', async () => {
+  const session = { sessionId: 'old', title: '示例对话', cwd: 'E:/project', updatedAt: '' };
+  vi.stubGlobal('innerHeight', 800);
+  await start(snapshot(1, { projects: [{ cwd: session.cwd, name: 'project', active: true, sessions: [session] }] }));
+  const history = screen.getByRole('navigation', { name: '对话列表' });
+  const button = within(history).getByLabelText('更多操作');
+  vi.spyOn(history, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 50, 250, 600));
+  const rect = vi.spyOn(button, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 590, 25, 25));
+  fireEvent.click(button);
+  expect(screen.getByRole('menu')).toHaveClass('up');
+  fireEvent.scroll(history);
+  rect.mockReturnValue(new DOMRect(0, 100, 25, 25));
+  fireEvent.click(button);
+  expect(screen.getByRole('menu')).not.toHaveClass('up');
+});
+
+it('keeps new chat, workspace switching and loading available after active deletion', async () => {
+  const session = { sessionId: 'old', title: '之前的对话', cwd: 'E:/other', updatedAt: '' };
+  const { requests } = await start(snapshot(1, {
+    sessionId: null,
+    projects: [{ cwd: session.cwd, name: 'other', active: false, sessions: [session] }],
+  }));
+  fireEvent.click(screen.getByRole('button', { name: '新对话' }));
+  expect(requests[0]).toMatchObject({ path: '/api/session/new', body: { cwd: 'E:/project' } });
+  await requests[0].reply({ ok: true });
+  fireEvent.click(screen.getByLabelText('切换工作区'));
+  fireEvent.click(screen.getByRole('menuitem', { name: /other/ }));
+  expect(requests[1]).toMatchObject({ path: '/api/session/new', body: { cwd: session.cwd } });
+  await requests[1].reply({ ok: true });
+  fireEvent.click(screen.getByText(session.title));
+  expect(requests[2]).toMatchObject({ path: '/api/session/load', body: { sessionId: 'old' } });
+});
+
+it('keeps the custom workspace input visible while the mobile keyboard is open', async () => {
+  const viewport = Object.assign(new EventTarget(), { height: 850, offsetTop: 0 });
+  vi.stubGlobal('innerWidth', 390);
+  vi.stubGlobal('visualViewport', viewport);
+  await start();
+  fireEvent.click(screen.getByLabelText('切换工作区'));
+  const input = screen.getByLabelText('添加其他目录');
+  input.focus();
+  viewport.height = 450;
+  act(() => viewport.dispatchEvent(new Event('resize')));
+  expect(document.body).toHaveClass('kb-open');
+  expect(input).toHaveFocus();
+  const fs = await vi.importActual<{ readFileSync(path: string, encoding: string): string }>('node:fs');
+  const css = fs.readFileSync('src/chat/styles/composer.css', 'utf8');
+  const hidden = css.match(/body\.kb-open \.composer-context-bar[^{]+/)![0].trim();
+  const bar = input.closest('.composer-context-bar')!;
+  expect(bar.matches(hidden)).toBe(false);
+  fireEvent.click(screen.getByLabelText('切换工作区'));
+  expect(bar.matches(hidden)).toBe(true);
+});
+
 it('locks the mobile layout to the visual viewport when the keyboard opens', async () => {
   const viewport = Object.assign(new EventTarget(), { height: 850, offsetTop: 0 });
   vi.stubGlobal('innerHeight', 850);
@@ -170,8 +224,11 @@ it('locks the mobile layout to the visual viewport when the keyboard opens', asy
   viewport.offsetTop = 35;
   act(() => viewport.dispatchEvent(new Event('resize')));
   expect(document.body).toHaveClass('kb-open');
-  expect(document.documentElement.style.getPropertyValue('--visible-height')).toBe('450px');
-  expect(document.documentElement.style.getPropertyValue('--visible-top')).toBe('35px');
+  const root = document.adoptedStyleSheets.map(s => s.cssRules[0] as CSSStyleRule)
+    .find(rule => rule.selectorText === ':root')!;
+  expect(root.style.getPropertyValue('--visible-height')).toBe('450px');
+  expect(root.style.getPropertyValue('--visible-top')).toBe('35px');
+  expect(document.querySelector('[style]')).toBeNull();
   viewport.height = 850;
   viewport.offsetTop = 0;
   act(() => viewport.dispatchEvent(new Event('resize')));

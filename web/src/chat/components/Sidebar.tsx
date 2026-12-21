@@ -60,7 +60,8 @@ function SessionRow({
             return;
           }
           const rect = e.currentTarget.getBoundingClientRect();
-          onOpenMenu({ id: sessionId, up: rect.bottom + 110 > window.innerHeight });
+          const bottom = e.currentTarget.closest('.project-history')!.getBoundingClientRect().bottom;
+          onOpenMenu({ id: sessionId, up: rect.bottom + 110 > bottom });
         }}>
         <MoreVertical size={14} />
       </button>

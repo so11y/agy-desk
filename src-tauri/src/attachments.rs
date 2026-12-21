@@ -25,6 +25,7 @@ const DRAFT: Duration = Duration::from_secs(30 * 60);
 const LINK: Duration = Duration::from_secs(24 * 60 * 60);
 
 mod media;
+pub use media::MediaScope;
 
 #[cfg(test)]
 mod tests;
@@ -158,13 +159,27 @@ enum State {
 }
 struct Entry {
     info: Attachment,
-    session: String,
+    session: Option<String>,
+    image_hash: Option<u64>,
     dir: PathBuf,
     file: Option<PathBuf>,
     identity: Option<Stat>,
     state: State,
     expires: Option<SystemTime>,
     link: bool,
+}
+impl Entry {
+    fn mark_sent(&self) -> io::Result<()> {
+        let mut marker = storage::exclusive(&self.dir.join(".sent"))?;
+        if let Some(id) = self
+            .session
+            .as_deref()
+            .and_then(|s| Uuid::parse_str(s).ok())
+        {
+            io::Write::write_all(&mut marker, id.as_bytes())?;
+        }
+        Ok(())
+    }
 }
 #[derive(Default)]
 struct Usage {
@@ -179,6 +194,7 @@ pub struct Store {
     root_id: Identity,
     entries: HashMap<String, Entry>,
     local_images: HashMap<String, media::LocalImage>,
+    revoked: HashSet<String>,
     clients: HashMap<String, Usage>,
     bytes: u64,
 }
@@ -191,6 +207,7 @@ impl Attachments {
             root,
             entries: HashMap::new(),
             local_images: HashMap::new(),
+            revoked: HashSet::new(),
             clients: HashMap::new(),
             bytes: 0,
         };
@@ -204,6 +221,10 @@ impl Attachments {
 
     pub fn begin(&self, name: &str, session: &str, client: String) -> Result<Upload> {
         let mut store = self.lock();
+        let session = crate::acp::session_key(session);
+        if store.revoked.contains(&session) {
+            return Err(Error::conflict("会话已删除"));
+        }
         let usage = store.clients.entry(client.clone()).or_default();
         usage.prune();
         if usage.active >= 4 || usage.starts.len() >= 60 {
@@ -226,7 +247,8 @@ impl Attachments {
             },
             dir,
             file: None,
-            session: session.into(),
+            session: Some(session),
+            image_hash: None,
             state: State::Uploading,
             identity: None,
             expires: None,
@@ -291,7 +313,12 @@ impl Upload {
         {
             let mut store = self.store.lock();
             let n = chunk.len() as u64;
-            if store.entries[&self.id].info.size + n > 10 * MIB {
+            let entry = store
+                .entries
+                .get(&self.id)
+                .filter(|e| e.state == State::Uploading)
+                .ok_or_else(|| Error::conflict("上传已失效"))?;
+            if entry.info.size + n > 10 * MIB {
                 return Err(Error::new(413, "单个附件不能超过 10 MiB"));
             }
             if store.bytes + n > 500 * MIB {
@@ -322,7 +349,12 @@ impl Upload {
         handle.flush().await?;
         drop(handle.into_std().await);
         let mut store = self.store.lock();
-        store.verify(Some(&store.entries[&self.id]))?;
+        let entry = store
+            .entries
+            .get(&self.id)
+            .filter(|e| e.state == State::Uploading)
+            .ok_or_else(|| Error::conflict("上传已失效"))?;
+        store.verify(Some(entry))?;
         let e = store.entries.get_mut(&self.id).unwrap();
         let info = storage::stat(&storage::open_regular(e.file.as_ref().unwrap())?)?;
         if Some(info.id) != self.identity || info.links != 1 || info.size != e.info.size {
@@ -354,7 +386,7 @@ impl Drop for Upload {
                 .get(&self.id)
                 .is_some_and(|e| matches!(e.state, State::Uploading | State::Ready))
         {
-            store.discard(&self.id);
+            let _ = store.discard(&self.id);
         }
     }
 }
@@ -371,7 +403,7 @@ impl Store {
         Ok(())
     }
 
-    // Recover usage and deadlines only. Old draft IDs never regain access.
+    // Recover ownership for cleanup. Old draft IDs never regain access.
     fn restore(&mut self) -> Result<()> {
         for item in fs::read_dir(&self.root)?.flatten() {
             let id = item.file_name().to_string_lossy().into_owned();
@@ -390,6 +422,7 @@ impl Store {
         let mut expires = fs::symlink_metadata(&dir)?.modified()? + DRAFT;
         let mut file = None;
         let mut size = 0;
+        let mut session = None;
         for item in fs::read_dir(&dir)? {
             let item = item?;
             let path = item.path();
@@ -399,6 +432,11 @@ impl Store {
             }
             if item.file_name() == ".sent" {
                 expires = m.modified()? + LINK;
+                if m.len() == 16 {
+                    let mut bytes = [0; 16];
+                    storage::open_regular(&path)?.read_exact(&mut bytes)?;
+                    session = Some(Uuid::from_bytes(bytes).to_string());
+                }
             } else if file.is_some() {
                 return Err(io::Error::other("附件目录异常"));
             } else {
@@ -409,7 +447,8 @@ impl Store {
         Ok(Entry {
             dir,
             file,
-            session: String::new(),
+            session,
+            image_hash: None,
             state: State::Released,
             identity: None,
             expires: Some(expires),
@@ -426,29 +465,35 @@ impl Store {
     pub fn sweep(&mut self) {
         let now = SystemTime::now();
         self.local_images.retain(|_, image| image.expires > now);
-        self.discard_where(|e| e.expires.is_some_and(|t| t <= now));
+        let _ = self.discard_where(|e| e.expires.is_some_and(|t| t <= now));
         self.clients.retain(|_, c| {
             c.prune();
             c.active > 0 || !c.starts.is_empty()
         });
     }
-    fn discard_where(&mut self, predicate: impl Fn(&Entry) -> bool) {
+    fn discard_where(&mut self, predicate: impl Fn(&Entry) -> bool) -> Result<()> {
         let ids: Vec<_> = self
             .entries
             .values()
             .filter(|e| predicate(e))
             .map(|e| e.info.id.clone())
             .collect();
+        let mut result = Ok(());
         for id in ids {
-            self.discard(&id);
+            result = result.and(self.discard(&id));
         }
+        result
     }
-    fn discard(&mut self, id: &str) {
+    fn discard(&mut self, id: &str) -> Result<()> {
         let Some(mut e) = self.entries.remove(id) else {
-            return;
+            return Ok(());
         };
         let remove = || -> Result<()> {
-            self.verify(Some(&e))?;
+            self.verify(None)?;
+            match storage::check_dir(&e.dir) {
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+                res => res?,
+            }
             for p in e.file.iter().cloned().chain([e.dir.join(".sent")]) {
                 if let Err(err) = fs::remove_file(p) {
                     if err.kind() != io::ErrorKind::NotFound {
@@ -459,27 +504,30 @@ impl Store {
             fs::remove_dir(&e.dir)?;
             Ok(())
         };
-        if remove().is_ok() {
+        let result = remove();
+        if result.is_ok() {
             self.bytes -= e.info.size;
         } else {
             e.state = State::Released;
             e.expires = Some(SystemTime::UNIX_EPOCH);
             self.entries.insert(id.into(), e);
         }
+        result
     }
     pub fn clear_drafts(&mut self, session: &str) {
-        self.discard_where(|e| e.state == State::Ready && e.session == session);
+        let session = crate::acp::session_key(session);
+        let _ =
+            self.discard_where(|e| e.state == State::Ready && e.session.as_ref() == Some(&session));
     }
     pub fn remove(&mut self, id: &str, session: &str) -> Result<()> {
         if !self
             .entries
             .get(id)
-            .is_some_and(|e| e.state == State::Ready && e.session == session)
+            .is_some_and(|e| e.state == State::Ready && e.session.as_deref() == Some(session))
         {
             return Err(Error::new(404, "附件不存在或已发送"));
         }
-        self.discard(id);
-        Ok(())
+        self.discard(id)
     }
 
     pub fn claim(
@@ -500,7 +548,7 @@ impl Store {
             .filter(|id| {
                 !self.entries.get(*id).is_some_and(|e| {
                     e.state == State::Ready
-                        && e.session == session
+                        && e.session.as_deref() == Some(session)
                         && e.expires.is_some_and(|t| t > now)
                 })
             })
@@ -569,7 +617,7 @@ impl Store {
                 .map_err(|_| Error::bad("无效的附件路径"))?
                 .to_string();
             if e.link || f.kind == "image" {
-                storage::exclusive(&e.dir.join(".sent"))?;
+                e.mark_sent()?;
             }
             let block = if e.link {
                 json!({"type":"resource_link","name":f.name,"uri":uri,"size":f.size,"mimeType":f.mime_type})
@@ -624,7 +672,7 @@ impl Store {
                 entry.state = State::Released;
                 entry.expires = Some(now + LINK);
             } else {
-                self.discard(&f.id)
+                let _ = self.discard(&f.id);
             }
         }
     }
