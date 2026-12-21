@@ -262,3 +262,35 @@ it('preserves Shift+Enter and IME selection, handles a soft keyboard line break'
   expect(requests).toHaveLength(1);
   expect(requests[0].body).toEqual({ text: '中文', sessionId: 'session' });
 });
+
+it('stopping a turn cancels pending auto-send but keeps the uploaded draft', async () => {
+  const { pick, input, enter, requests, uploads } = composer(true);
+  fireEvent.change(input, { target: { value: 'later' } });
+  pick(photo);
+  enter();
+  fireEvent.click(screen.getByLabelText('停止当前回复'));
+  expect(useComposer.getState().pendingSend).toBeNull();
+  await requests[0].reply({ snapshot: snapshot(2) });
+  uploads[0].reply(201, 'file');
+  expect(requests).toHaveLength(1);
+  expect(input).toHaveValue('later');
+  expect(useComposer.getState().drafts[0].state).toBe('ready');
+});
+
+it('a late submission cannot unlock a newer submission even after switching back', async () => {
+  const { input, enter, requests } = composer();
+  fireEvent.change(input, { target: { value: 'same text' } });
+  enter();
+  publish(snapshot(2, { sessionId: 'another' }));
+  expect(useComposer.getState().submitting).toBeNull();
+  publish(snapshot(3));
+  enter();
+  expect(requests).toHaveLength(2);
+  const second = useComposer.getState().submitting;
+  await requests[0].reply({ ok: true });
+  expect(useComposer.getState().submitting).toBe(second);
+  expect(input).toHaveValue('same text');
+  await requests[1].reply({ ok: true });
+  expect(useComposer.getState().submitting).toBeNull();
+  expect(input).toHaveValue('');
+});

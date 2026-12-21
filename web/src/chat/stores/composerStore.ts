@@ -27,7 +27,7 @@ interface Composer {
   text: string;
   drafts: Draft[];
   pendingSend: Intent | null;
-  submitting: boolean;
+  submitting: Intent | null;
   sentCount: number;
   setText(text: string): void;
   addFiles(files: File[]): void;
@@ -65,7 +65,7 @@ function exceedsMediaLimit(drafts: Draft[], capabilities?: PromptCapabilities) {
 }
 
 export const useComposer = create<Composer>((set, get) => ({
-  text: '', drafts: [], pendingSend: null, submitting: false, sentCount: 0,
+  text: '', drafts: [], pendingSend: null, submitting: null, sentCount: 0,
   setText(text) { set({ text, pendingSend: null }); },
   cancelPending() { set({ pendingSend: null }); },
   addFiles(files) {
@@ -125,7 +125,7 @@ export const useComposer = create<Composer>((set, get) => ({
       if (!pendingSend) set({ pendingSend: intent });
       return;
     }
-    set({ submitting: true, pendingSend: null });
+    set({ submitting: intent, pendingSend: null });
     void submit(intent, drafts);
   },
 }));
@@ -176,23 +176,20 @@ function pumpUploads() {
 }
 
 async function submit(intent: Intent, files: Draft[]) {
-  const sameSession = () => {
-    const snapshot = useGateway.getState().snapshot;
-    return snapshot?.instanceId === intent.instanceId && snapshot.agy.sessionId === intent.sessionId;
-  };
+  const ownsSubmission = () => useComposer.getState().submitting === intent;
   try {
     const result = await api('/api/chat/prompt', {
       text: intent.text.trim(), sessionId: intent.sessionId,
       ...(files.length ? { attachmentIds: files.map(d => d.attachment!.id) } : {}),
     });
-    if (!result || !sameSession()) return;
+    if (!result || !ownsSubmission()) return;
     files.forEach(release);
     useComposer.setState(s => ({
       drafts: [], text: s.text === intent.text ? '' : s.text, sentCount: s.sentCount + 1,
     }));
     useGateway.getState().setError('');
   } catch (error) {
-    if (!sameSession()) return;
+    if (!ownsSubmission()) return;
     if (error instanceof ApiError && error.code === 'ATTACHMENT_EXPIRED') {
       for (const file of files) {
         if (error.expiredIds?.length && !error.expiredIds.includes(file.attachment!.id)) continue;
@@ -201,7 +198,7 @@ async function submit(intent: Intent, files: Draft[]) {
     }
     reportError(error);
   } finally {
-    useComposer.setState({ submitting: false });
+    if (ownsSubmission()) useComposer.setState({ submitting: null });
   }
 }
 
@@ -210,7 +207,7 @@ useGateway.subscribe((next, prev) => {
   if (next.authGen !== prev.authGen || next.snapshot?.instanceId !== prev.snapshot?.instanceId ||
       next.snapshot?.agy.sessionId !== prev.snapshot?.agy.sessionId) {
     const { drafts } = useComposer.getState();
-    useComposer.setState({ drafts: [], pendingSend: null });
+    useComposer.setState({ drafts: [], pendingSend: null, submitting: null });
     drafts.forEach(release);
   } else if (!currentSession()) {
     if (useComposer.getState().pendingSend) useComposer.getState().cancelPending();

@@ -28,6 +28,7 @@ const labels: Record<string, string> = { model: '选择模型', thought_level: '
 
 export function ModelSheet() {
   const configs = useGateway(s => s.snapshot?.agy.configOptions);
+  const sessionId = useGateway(s => s.snapshot?.agy.sessionId);
   const enabled = useGateway(s => s.online && s.snapshot?.agy.status === 'connected');
   const visible = configs?.filter(c => c.id !== 'mode');
   return <Sheet id="sheetPanel" title="模型设置">
@@ -36,10 +37,10 @@ export function ModelSheet() {
       {visible?.map(cfg => <div key={cfg.id}>
         <div className="cfg-group-title">{labels[cfg.id] || cfg.name || cfg.id}</div>
         <div className="cfg-chips">
-          {cfg.options.map(opt => <button key={opt.value} disabled={!enabled}
+          {cfg.options.map(opt => <button key={opt.value} disabled={!enabled || !sessionId}
             className={'cfg-chip' + (cfg.currentValue === opt.value ? ' selected' : '')}
             aria-pressed={cfg.currentValue === opt.value}
-            onClick={() => void action('/api/session/config', { configId: cfg.id, value: opt.value })}>
+            onClick={() => void action('/api/session/config', { sessionId, configId: cfg.id, value: opt.value })}>
             {opt.name || opt.value}
           </button>)}
         </div>

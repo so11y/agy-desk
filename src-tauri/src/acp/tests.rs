@@ -46,7 +46,8 @@ fn setup() -> (tempfile::TempDir, Hub, mpsc::UnboundedReceiver<Value>) {
         tmp.path().to_string_lossy().into_owned(),
         attachments,
         tokio::sync::watch::channel("state").0,
-    );
+    )
+    .unwrap();
     let rx = hub.mock_connected();
     (tmp, hub, rx)
 }
@@ -168,10 +169,21 @@ async fn config_and_paged_listing() {
         &page,
         json!({"sessions":[{"sessionId":"a"},{"sessionId":"b","updatedAt":"2026"}]}),
     );
+    for session in ["", "old"] {
+        let result = h
+            .change(Change::Config {
+                session: session.into(),
+                config: "mode".into(),
+                value: "fast".into(),
+            })
+            .await;
+        assert_eq!(result.unwrap_err().status, 409);
+    }
     let clone = h.clone();
     let task = tokio::spawn(async move {
         clone
             .change(Change::Config {
+                session: "new".into(),
                 config: "mode".into(),
                 value: "fast".into(),
             })
@@ -196,8 +208,15 @@ async fn config_and_paged_listing() {
         2
     );
     assert_eq!(snap["tier"]["name"], "Pro");
-    assert_eq!(snap["sessions"].as_array().unwrap().len(), 2);
-    assert_eq!(snap["sessions"][0]["sessionId"], "b");
+    let sessions = snap["projects"][0]["sessions"].as_array().unwrap();
+    assert_eq!(
+        sessions
+            .iter()
+            .map(|v| v["sessionId"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["new", "b", "a"]
+    );
+    assert!(snap.get("sessions").is_none());
     h.archive("b", true).unwrap();
     assert_eq!(h.snapshot()["archivedSessions"][0]["sessionId"], "b");
 }
@@ -316,12 +335,27 @@ async fn ask_turbo_and_request_cancellation() {
         h.receive(0,json!({"jsonrpc":"2.0","method":"session/request_permission","id":id,
         "params":{"sessionId":"s","options":[{"optionId":"ok","name":"Allow once","kind":kind},{"optionId":"deny","kind":"reject_once"}]}}))
     };
+    h.receive(
+        0,
+        json!({"jsonrpc":"2.0","method":"session/request_permission","id":9,
+        "params":{"sessionId":"s","options":[{"optionId":" "},{"optionId":""}]}}),
+    );
+    assert_eq!(
+        rx.recv().await.unwrap()["result"]["outcome"]["outcome"],
+        "cancelled"
+    );
     ask(10, "allow_always");
     ask(11, "allow_once");
     assert_eq!(h.lock().permissions.len(), 2);
     h.policy("turbo", true).unwrap();
+    assert_eq!(h.snapshot()["approvalPolicy"], "ask");
+    assert_eq!(h.lock().permissions.len(), 2);
+    assert!(rx.try_recv().is_err());
+    h.policy("turbo", false).unwrap();
     assert_eq!(
-        storage::read_json(&tmp.path().join("agy-desk").join(SETTINGS))["defaultApprovalPolicy"],
+        storage::read_json(&tmp.path().join("agy-desk").join(SETTINGS))
+            .unwrap()
+            .unwrap()["defaultApprovalPolicy"],
         "turbo"
     );
     assert_eq!(
@@ -391,4 +425,83 @@ fn block_merging_preview_limits_and_history() {
         b.start(&"x".repeat(MAX_TEXT), &[]);
     }
     assert!(b.messages.len() <= 32);
+}
+
+#[tokio::test]
+async fn policy_resets_on_new_load_and_cleanup() {
+    let (_tmp, h, mut rx) = setup();
+    h.policy("turbo", true).unwrap();
+    for (op, method) in [
+        (Change::New(String::new()), "session/new"),
+        (
+            Change::Load {
+                session: "saved".into(),
+                cwd: String::new(),
+                title: String::new(),
+            },
+            "session/load",
+        ),
+    ] {
+        h.policy("ask", false).unwrap();
+        let hub = h.clone();
+        let switch = tokio::spawn(async move { hub.change(op).await });
+        let req = next(&mut rx, method).await;
+        reply(&h, &req, json!({"sessionId":"new"}));
+        switch.await.unwrap().unwrap();
+        assert_eq!(h.snapshot()["approvalPolicy"], "turbo");
+    }
+    h.policy("ask", false).unwrap();
+    h.disconnect().unwrap();
+    assert!(h.policy("ask", false).is_err());
+    assert_eq!(h.snapshot()["approvalPolicy"], "turbo");
+}
+#[test]
+fn literal_percent_paths_and_last_block_merge() {
+    let tmp = crate::fixture();
+    let p = tmp.path().join("a%20b");
+    assert_eq!(normalized(p.to_str().unwrap()), p.to_str().unwrap());
+    assert_eq!(
+        normalized(url::Url::from_file_path(&p).unwrap().as_str()),
+        p.to_str().unwrap()
+    );
+    let mut b = SessionBuffer::default();
+    for i in 0..127 {
+        b.update(
+            &json!({"sessionUpdate":"tool_call","toolCallId":i.to_string()}),
+            true,
+            false,
+        );
+    }
+    for t in ["a", "b"] {
+        b.update(
+            &json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":t}}),
+            true,
+            false,
+        );
+    }
+    assert_eq!(b.messages[0].blocks[127]["text"], "ab");
+    assert!(!b.messages[0].truncated);
+    b.update(
+        &json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"c"}}),
+        true,
+        false,
+    );
+    assert!(b.messages[0].truncated);
+}
+
+#[tokio::test]
+async fn pin_failure_preserves_the_new_session_and_reports_warning() {
+    let (tmp, h, mut rx) = setup();
+    std::fs::create_dir_all(tmp.path().join("agy-desk").join(PROJECTS)).unwrap();
+    let hub = h.clone();
+    let cwd = tmp.path().join("files").to_string_lossy().into_owned();
+    let switch = tokio::spawn(async move { hub.change(Change::New(cwd)).await });
+    let req = next(&mut rx, "session/new").await;
+    reply(&h, &req, json!({"sessionId":"new"}));
+    switch.await.unwrap().unwrap();
+    assert_eq!(h.session(), "new");
+    assert!(h.desktop_snapshot()["error"]
+        .as_str()
+        .unwrap()
+        .contains("保存失败"));
 }

@@ -16,7 +16,7 @@ use std::{
     net::{Ipv4Addr, TcpListener},
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -89,7 +89,7 @@ struct AppState {
     tunnel: Tunnel,
     ips: Mutex<Vec<Ipv4Addr>>,
     instance: String,
-    revision: AtomicU64,
+    revision: Mutex<u64>,
     clients: AtomicUsize,
     changes: Changes,
     frames: watch::Sender<Option<axum::extract::ws::Utf8Bytes>>,
@@ -108,7 +108,7 @@ impl AppState {
         let assets = assets::load()?;
         let attachments = Attachments::new(root)?;
         let tunnel = Tunnel::new(port, dir.clone())?.with_changes(changes.clone());
-        let hub = Hub::new(dir, cwd, attachments.clone(), changes.clone());
+        let hub = Hub::new(dir, cwd, attachments.clone(), changes.clone())?;
         Ok(Arc::new(Self {
             port,
             discovery: Mutex::new(Discovery::find(&resources)),
@@ -119,7 +119,7 @@ impl AppState {
             tunnel,
             ips: Mutex::new(tunnel::interfaces()),
             instance: id(),
-            revision: AtomicU64::new(0),
+            revision: Mutex::new(0),
             clients: AtomicUsize::new(0),
             changes,
             frames: watch::channel(None).0,
@@ -127,20 +127,25 @@ impl AppState {
         }))
     }
     fn discover(&self, refresh: bool) -> Discovery {
-        let mut d = self.discovery.lock().unwrap();
-        if refresh || d.stale() {
-            *d = Discovery::find(&self.resources);
+        if refresh {
+            let result = Discovery::find(&self.resources);
+            *self.discovery.lock().unwrap() = result.clone();
+            return result;
         }
-        d.clone()
+        self.discovery.lock().unwrap().clone()
     }
     fn snapshot(&self, desktop: bool) -> Value {
-        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
-        let discovery = self.discover(false);
+        // Hold the sequence lock through sampling so later revisions never sample first.
+        let mut revision = self.revision.lock().unwrap();
+        *revision += 1;
         let clients = self.clients.load(Ordering::SeqCst);
-        let mut snapshot = json!({"instanceId":self.instance,"revision":revision,"agents":discovery.agents,
-            "agy":self.hub.snapshot(),"clients":{"total":clients,"remote":clients},"tunnel":self.tunnel.snapshot(desktop)});
+        let mut snapshot = json!({"instanceId":self.instance,"revision":*revision,
+            "agy":if desktop {self.hub.desktop_snapshot()} else {self.hub.snapshot()},
+            "clients":{"remote":clients},"tunnel":self.tunnel.snapshot(desktop)});
         if desktop {
-            snapshot["tunnelTools"] = discovery.tools;
+            let discovery = self.discover(false);
+            snapshot["agyPath"] = json!(discovery.agy);
+            snapshot["devtunnelAvailable"] = json!(discovery.devtunnel.is_some());
         }
         snapshot
     }
@@ -181,12 +186,23 @@ impl AppState {
         loop {
             tokio::select! {
                 _=shutdown.wait_for(|v|*v)=>break,
-                _=tokio::time::sleep(Duration::from_secs(60))=>{
-                    self.attachments.lock().sweep();
-                    let ips=tunnel::interfaces();
-                    self.tunnel.set_ip(ips.first().copied().unwrap_or(Ipv4Addr::LOCALHOST));
-                    *self.ips.lock().unwrap()=ips;
-                }
+                _=tokio::time::sleep(Duration::from_secs(60))=>{}
+            }
+            let state = self.clone();
+            if let Err(err) = tokio::task::spawn_blocking(move || {
+                state.hub.refresh_account();
+                state.discover(true);
+                state.changes.send_replace("discovery");
+                state.attachments.lock().sweep();
+                let ips = tunnel::interfaces();
+                state
+                    .tunnel
+                    .set_ip(ips.first().copied().unwrap_or(Ipv4Addr::LOCALHOST));
+                *state.ips.lock().unwrap() = ips;
+            })
+            .await
+            {
+                eprintln!("网关维护失败 {err}");
             }
         }
     }

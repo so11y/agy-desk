@@ -94,15 +94,17 @@ export function StepBlock({ block, streaming }: { block: ThoughtBlock | ToolBloc
     </details>;
   }
   const status = block.status || 'pending';
-  const running = status === 'pending' || status === 'in_progress';
+  const unfinished = status === 'pending' || status === 'in_progress';
+  const interrupted = unfinished && !streaming;
+  const running = unfinished && streaming;
   const failed = status === 'failed' ? ' failed' : '';
   return <details className={'tool-card' + failed}>
     <summary><span className={'step-label' + (running ? ' shimmer-text' : '')}>
-      {formatToolStepText(block, running)}{failed && '（失败）'}
+      {interrupted ? '已中断 · ' + (block.name || block.title || '工具调用') : formatToolStepText(block, running)}{failed && '（失败）'}
     </span>{chevron}</summary>
     <div className="tool-detail">
       <div className={'tool-meta-line' + failed}>
-        {[KIND_LABEL[block.kind] || '工具', STATUS_LABEL[status] || status, duration].filter(Boolean).join(' · ')}
+        {[KIND_LABEL[block.kind] || '工具', interrupted ? '已中断' : STATUS_LABEL[status] || status, duration].filter(Boolean).join(' · ')}
       </div>
       {!!block.locations?.length && <div><div className="tool-sublabel">涉及文件</div>
         <div className="tool-loc-list">{block.locations.map((loc, i) => <span className="tool-loc-pill" key={i}>{loc}</span>)}</div>

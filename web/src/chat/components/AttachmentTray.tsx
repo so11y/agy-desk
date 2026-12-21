@@ -31,7 +31,7 @@ function size(bytes: number) {
 
 export function AttachmentTray() {
   const drafts = useComposer(s => s.drafts);
-  const submitting = useComposer(s => s.submitting);
+  const submitting = useComposer(s => !!s.submitting);
   return <div id="attachmentTray" className="attachment-tray" aria-label="待发送附件" hidden={!drafts.length}>
     {drafts.map(d => <div className="attachment-chip" key={d.key}>
       {d.preview ? <img src={d.preview} alt="" /> : <FileText size={24} />}

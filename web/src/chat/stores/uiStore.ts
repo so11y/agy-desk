@@ -50,6 +50,9 @@ export const sidebarExpanded = (s: Ui) => s.desktop ? !s.sidebarCollapsed : s.dr
 useGateway.subscribe((next, prev) => {
   if (next.authRequired || next.snapshot?.instanceId !== prev.snapshot?.instanceId ||
       next.snapshot?.agy.sessionId !== prev.snapshot?.agy.sessionId) {
-    useUi.setState(next.authRequired ? closed : { dragging: false, popover: null });
+    const { sheet } = useUi.getState();
+    useUi.setState(next.authRequired ? closed : {
+      dragging: false, popover: null, sheet: sheet === 'model' ? null : sheet,
+    });
   }
 });

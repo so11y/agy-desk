@@ -145,11 +145,17 @@ pub fn exclusive(path: &Path) -> io::Result<File> {
     opts.open(path)
 }
 
-pub fn read_json(path: &Path) -> Value {
-    open_regular(path)
-        .ok()
-        .and_then(|f| serde_json::from_reader(f).ok())
-        .unwrap_or_default()
+pub fn read_json(path: &Path) -> io::Result<Option<Value>> {
+    match open_regular(path) {
+        Ok(file) => serde_json::from_reader(file).map(Some).map_err(|err| {
+            io::Error::new(
+                err.io_error_kind().unwrap_or(io::ErrorKind::InvalidData),
+                format!("无法读取配置 {}：{err}", path.display()),
+            )
+        }),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn save_json(path: &Path, value: &Value) -> io::Result<()> {
@@ -167,4 +173,19 @@ pub fn save_json(path: &Path, value: &Value) -> io::Result<()> {
         let _ = fs::remove_file(tmp);
     }
     result
+}
+
+#[cfg(test)]
+#[test]
+fn config_missing_invalid_or_unreadable_are_distinct() {
+    let tmp = crate::fixture();
+    let path = tmp.path().join("settings.json");
+    assert!(read_json(&path).unwrap().is_none());
+    fs::write(&path, "{").unwrap();
+    assert_eq!(
+        read_json(&path).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    assert!(read_json(tmp.path()).is_err());
 }

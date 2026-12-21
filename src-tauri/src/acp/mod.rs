@@ -11,7 +11,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -35,6 +35,7 @@ pub enum Change {
         title: String,
     },
     Config {
+        session: String,
         config: String,
         value: String,
     },
@@ -78,10 +79,9 @@ struct Inner {
     policy: String,
     status: &'static str,
     error: Option<String>,
-    agent: Value,
     caps: Value,
     tier: Value,
-    account: Option<(Instant, Value)>,
+    account: Value,
     session: Option<String>,
     sessions: Vec<Value>,
     history: SessionBuffer,
@@ -104,33 +104,37 @@ impl Hub {
         default_cwd: String,
         attachments: Attachments,
         changes: Changes,
-    ) -> Self {
+    ) -> Result<Self> {
         let default_cwd = normalized(&default_cwd);
         let mut seen = HashSet::new();
-        let read_strings = |name: &str| -> Vec<String> {
-            storage::read_json(&dir.join(name))
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
-                .collect()
+        let read_strings = |name: &str| -> Result<Vec<String>> {
+            let Some(value) = storage::read_json(&dir.join(name))? else {
+                return Ok(vec![]);
+            };
+            serde_json::from_value::<Vec<String>>(value)
+                .map_err(|_| Error::bad(format!("配置格式无效：{name}")))
         };
-        let mut projects: Vec<_> = read_strings(PROJECTS)
+        let mut projects: Vec<_> = read_strings(PROJECTS)?
             .iter()
+            .filter(|p| !p.is_empty())
             .map(|p| normalized(p))
             .filter(|p| Path::new(p).is_dir() && seen.insert(key(p)))
             .collect();
         if projects.is_empty() {
             projects.push(default_cwd.clone())
         }
-        let archived = read_strings(ARCHIVED).into_iter().collect();
-        let policy = if storage::read_json(&dir.join(SETTINGS))["defaultApprovalPolicy"] == "turbo"
+        let archived = read_strings(ARCHIVED)?.into_iter().collect();
+        let settings = storage::read_json(&dir.join(SETTINGS))?;
+        let policy = match settings
+            .as_ref()
+            .map(|v| v["defaultApprovalPolicy"].as_str())
         {
-            "turbo"
-        } else {
-            "ask"
+            None | Some(Some("ask")) => "ask",
+            Some(Some("turbo")) => "turbo",
+            _ => return Err(Error::bad("默认审批配置无效")),
         };
-        Self(Arc::new(Mutex::new(Inner {
+        let account = oauth::profile(&dir);
+        Ok(Self(Arc::new(Mutex::new(Inner {
             changes,
             attachments,
             dir,
@@ -142,10 +146,9 @@ impl Hub {
             policy: policy.into(),
             status: "disconnected",
             error: None,
-            agent: Value::Null,
             caps: Value::Null,
             tier: Value::Null,
-            account: None,
+            account,
             session: None,
             sessions: vec![],
             history: SessionBuffer {
@@ -160,10 +163,28 @@ impl Hub {
             turn: None,
             queue: VecDeque::new(),
             permissions: vec![],
-        })))
+        }))))
     }
     pub fn snapshot(&self) -> Value {
         self.lock().snapshot()
+    }
+    pub fn desktop_snapshot(&self) -> Value {
+        let s = self.lock();
+        let pending: Vec<_> = s.permissions.iter().map(|p| &p.summary).collect();
+        json!({"status":s.status,"error":s.error,"account":s.account,"tier":s.tier,
+            "cwd":s.cwd,"pendingPermissions":pending})
+    }
+    pub fn refresh_account(&self) {
+        let (dir, generation) = {
+            let s = self.lock();
+            (s.dir.clone(), s.generation)
+        };
+        let account = oauth::profile(&dir);
+        let mut s = self.lock();
+        if generation == s.generation && s.account != account {
+            s.account = account;
+            s.notify("account");
+        }
     }
     pub fn connected(&self) -> bool {
         self.lock().status == "connected"
@@ -237,6 +258,11 @@ impl Hub {
                 &json!({"defaultApprovalPolicy":policy}),
             )?;
             s.default_policy = policy.into();
+            s.notify("config_changed");
+            return Ok(());
+        }
+        if s.session.is_none() || s.transitioning {
+            return Err(Error::conflict("请先连接并等待会话切换完成"));
         }
         s.policy = policy.into();
         if policy == "turbo" {
@@ -303,18 +329,10 @@ impl Inner {
         }
         Ok(())
     }
-    fn snapshot(&mut self) -> Value {
-        if self
-            .account
-            .as_ref()
-            .is_none_or(|(time, _)| time.elapsed().as_secs() >= 15)
-        {
-            self.account = Some((Instant::now(), oauth::profile(&self.dir)));
-        }
+    fn snapshot(&self) -> Value {
         let active = key(&self.cwd);
         let mut groups = HashMap::new();
         let mut archived = Vec::new();
-        let mut sessions = Vec::new();
         let group = |cwd: &str, pinned: bool| json!({"cwd":cwd,"name":label(cwd),"pinned":pinned,"active":key(cwd)==active,"sessions":[]});
         for path in self.projects.iter().chain([&self.cwd]) {
             groups.insert(key(path), group(path, true));
@@ -322,9 +340,6 @@ impl Inner {
         for item in &self.sessions {
             let cwd = string(&item["cwd"], &self.cwd);
             let k = key(cwd);
-            if k == active {
-                sessions.push(item)
-            }
             if self.archived.contains(string(&item["sessionId"], "")) {
                 let mut a = item.clone();
                 a["projectName"] = label(cwd).into();
@@ -372,13 +387,13 @@ impl Inner {
         }).collect();
         let pending: Vec<_> = self.permissions.iter().map(|p| &p.summary).collect();
         let pc = &self.caps["promptCapabilities"];
-        json!({"status":self.status,"error":self.error,"agentInfo":self.agent,
-            "account":self.account.as_ref().map(|(_,v)|v),"tier":self.tier,"appDataDir":self.dir,
+        json!({"status":self.status,"error":self.error,
+            "account":self.account,"tier":self.tier,
             "sessionId":self.session,"activeTurnId":self.turn.as_ref().map(|t|&t.id),
             "sessionTitle":self.history.title,"cwd":self.cwd,"configOptions":self.history.options,
             "promptCapabilities":{"image":pc["image"]==true,"audio":pc["audio"]==true,"embeddedContext":pc["embeddedContext"]==true},
             "approvalPolicy":self.policy,"defaultApprovalPolicy":self.default_policy,
-            "queuedPrompts":queued,"sessions":sessions,"projects":projects,"archivedSessions":archived,
+            "queuedPrompts":queued,"projects":projects,"archivedSessions":archived,
             "messages":self.history.messages,"pendingPermissions":pending})
     }
 
@@ -437,13 +452,13 @@ impl Inner {
             task.abort();
         }
         self.session = None;
+        self.policy.clone_from(&self.default_policy);
         self.replay = None;
         self.sessions.clear();
         self.history = SessionBuffer {
             title: "新对话".into(),
             ..Default::default()
         };
-        self.agent = Value::Null;
         self.caps = Value::Null;
         self.tier = Value::Null;
         self.status = if err.is_some() {
@@ -557,12 +572,20 @@ impl Hub {
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|o| o["optionId"].is_string())
+                        .filter(|o| {
+                            o["optionId"]
+                                .as_str()
+                                .is_some_and(|id| !id.trim().is_empty())
+                        })
                         .map(
                             |o| json!({"optionId":o["optionId"],"name":o["name"],"kind":o["kind"]}),
                         )
                         .collect(),
                 );
+                if options.as_array().is_none_or(Vec::is_empty) {
+                    s.respond(rpc_id, None);
+                    return;
+                }
                 if s.policy == "turbo" {
                     if let Some(choice) = allow_once(&options) {
                         s.respond(rpc_id, Some(choice));
@@ -692,7 +715,7 @@ impl Hub {
                     let mut s = self.lock();
                     let cwd = s.resolve(&cwd)?;
                     oauth::sync(&s.dir)?;
-                    s.account = None;
+                    s.account = oauth::profile(&s.dir);
                     s.status = "connecting";
                     s.error = None;
                     s.notify("state");
@@ -702,7 +725,7 @@ impl Hub {
                         json!({
                             "protocolVersion": 1,
                             "clientCapabilities": {},
-                            "clientInfo": {"name": "agy-desk", "version": "0.3.0"}
+                            "clientInfo": {"name": "agy-desk", "version": env!("CARGO_PKG_VERSION")}
                         }),
                     )?;
                     (cwd, ticket)
@@ -710,9 +733,16 @@ impl Hub {
                 init = Some(self.wait(ticket, 30).await?);
                 cwd
             }
-            Change::Config { config, value } => {
+            Change::Config {
+                session,
+                config,
+                value,
+            } => {
                 let ticket = {
                     let mut s = self.lock();
+                    if s.session.as_deref() != Some(session.as_str()) {
+                        return Err(Error::conflict("会话已切换，请重新选择配置"));
+                    }
                     if !s.history.options.iter().any(|c| {
                         c["id"] == config
                             && c["options"]
@@ -783,11 +813,6 @@ impl Hub {
             return Err(Error::conflict("连接已失效"));
         }
         if let Some(init) = init {
-            s.agent = init
-                .get("agentInfo")
-                .filter(|v| v.is_object())
-                .cloned()
-                .unwrap_or_else(|| json!({"name":"Antigravity"}));
             s.caps = init["agentCapabilities"].clone();
         }
         let mut stage = s.replay.take().map(|(_, stage)| stage).unwrap_or_default();
@@ -798,10 +823,9 @@ impl Hub {
             stage.options = normalize_options(&reply["configOptions"]);
         }
         stage.trim_history();
-        if !reply["_meta"]["antigravity"]["tier"].is_null() {
-            s.tier = reply["_meta"]["antigravity"]["tier"].clone();
-        }
-        let _ = s.pin(&cwd);
+        s.tier = reply["_meta"]["antigravity"]["tier"].clone();
+        let pin_error = s.pin(&cwd).err();
+        s.policy = s.default_policy.clone();
         s.clear_queue();
         if let Some(old) = s.session.as_ref().filter(|p| **p != session) {
             s.attachments.lock().clear_drafts(old);
@@ -810,7 +834,7 @@ impl Hub {
         s.cwd = cwd;
         s.session = Some(session);
         s.status = "connected";
-        s.error = None;
+        s.error = pin_error.map(|err| format!("已切换会话，但项目目录保存失败：{err}"));
         s.notify("session_changed");
         self.refresh(&mut s);
         Ok(())

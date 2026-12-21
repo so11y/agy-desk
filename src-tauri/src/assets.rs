@@ -139,6 +139,21 @@ pub fn load() -> io::Result<Assets> {
 mod tests {
     use super::*;
     #[test]
+    fn desktop_does_not_load_chat_markdown() {
+        let manifest: HashMap<String, Chunk> =
+            serde_json::from_slice(&read(".vite/manifest.json").unwrap()).unwrap();
+        let mut pending = vec!["desktop.html"];
+        let mut seen = HashSet::new();
+        while let Some(key) = pending.pop() {
+            if seen.insert(key) {
+                let chunk = &manifest[key];
+                assert!(!chunk.file.starts_with("assets/markdown-"), "{key}");
+                pending.extend(chunk.imports.iter().map(String::as_str));
+            }
+        }
+    }
+
+    #[test]
     fn phone_graph_contains_shared_chunks_but_no_desktop_entry() {
         let map = load().unwrap();
         assert_eq!(map["/"].cache, "no-store");

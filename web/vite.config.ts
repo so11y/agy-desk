@@ -34,8 +34,9 @@ export default defineConfig({
         desktop: 'desktop.html',
       },
       output: {
-        manualChunks: {
-          markdown: ['marked', 'dompurify', 'highlight.js/lib/common'],
+        onlyExplicitManualChunks: true,
+        manualChunks(id) {
+          if (/\/node_modules\/(marked|highlight\.js|dompurify)\//.test(id)) return 'markdown';
         },
       },
     },

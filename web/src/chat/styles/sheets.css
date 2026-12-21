@@ -3,12 +3,11 @@
   position: fixed;
   inset: 0;
   background: rgba(15, 23, 42, 0.38);
-  display: none;
+  display: flex;
   align-items: flex-end;
   justify-content: center;
   z-index: 55;
 }
-.sheet-backdrop.show { display: flex; }
 
 .sheet-panel {
   width: 100%;
@@ -168,13 +167,12 @@
   position: fixed;
   inset: 0;
   background: var(--sidebar);
-  display: none;
+  display: flex;
   align-items: center;
   justify-content: center;
   padding: 20px;
   z-index: 70;
 }
-.auth-overlay.show { display: flex; }
 .auth-box {
   width: 100%;
   max-width: 360px;

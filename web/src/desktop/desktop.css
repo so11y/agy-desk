@@ -1,19 +1,9 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #ffffff;
   --page: #f6f7f9;
-  --surface: #f4f6f9;
-  --border: #e6e8ee;
-  --border-strong: #d5d9e2;
   --ink: #1f2329;
-  --ink-2: #5c6472;
-  --ink-3: #8c94a3;
-  --accent: #2563eb;
-  --ok: #10b981;
-  --danger: #dc2626;
   --sans: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --mono: "JetBrainsMono Nerd Font", "Cascadia Code", Consolas, ui-monospace, monospace;
 }
 
 * {

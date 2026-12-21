@@ -5,14 +5,13 @@ import type { AgentState, Attachment, Snapshot } from '../src/chat/types/gateway
 
 export function snapshot(revision = 1, overrides: Partial<AgentState> = {}): Snapshot {
   return {
-    instanceId: 'server', revision, agents: [], clients: { total: 1, remote: 1 },
-    tunnel: { mode: 'local', status: 'ready' },
+    instanceId: 'server', revision,
     agy: {
       status: 'connected', sessionId: 'session', sessionTitle: '新对话', cwd: 'E:/project',
       error: null, tier: null, account: null, activeTurnId: null,
       promptCapabilities: { image: true, audio: true, embeddedContext: true },
       configOptions: [], messages: [], approvalPolicy: 'ask', defaultApprovalPolicy: 'ask',
-      queuedPrompts: [], projects: [], sessions: [], archivedSessions: [], pendingPermissions: [],
+      queuedPrompts: [], projects: [], archivedSessions: [], pendingPermissions: [],
       ...overrides,
     },
   };

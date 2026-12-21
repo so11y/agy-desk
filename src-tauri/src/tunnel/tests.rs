@@ -5,7 +5,7 @@ fn pairing_token_rotation_is_persistent_and_atomic() {
     let tmp = crate::fixture();
     let t = Tunnel::new(3188, tmp.path().into()).unwrap();
     let pair = tmp.path().join(PAIRING);
-    let first = storage::read_json(&pair)["token"]
+    let first = storage::read_json(&pair).unwrap().unwrap()["token"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -16,7 +16,7 @@ fn pairing_token_rotation_is_persistent_and_atomic() {
     t.rotate_token().unwrap();
     assert_eq!(*changes.borrow_and_update(), 2);
     assert_eq!(t.verify_token(&first), None);
-    let fresh = storage::read_json(&pair)["token"]
+    let fresh = storage::read_json(&pair).unwrap().unwrap()["token"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -40,8 +40,11 @@ fn native_qr_and_lan_urls() {
     let t = Tunnel::new(3188, tmp.path().into()).unwrap();
     t.set_ip(Ipv4Addr::new(192, 168, 0, 3));
     let s = t.snapshot(true);
-    assert_eq!(s["lanUrl"], "http://192.168.0.3:3188");
-    assert_eq!(s["lanPairingUrl"], s["pairingUrl"]);
+    assert!(s["pairingUrl"]
+        .as_str()
+        .unwrap()
+        .starts_with("http://192.168.0.3:3188/?token="));
+    assert_eq!(s["pairingUrl"], t.pairing_url());
     let qr = qr_data_url(&t.pairing_url()).unwrap();
     let png = STANDARD
         .decode(qr.strip_prefix("data:image/png;base64,").unwrap())
@@ -149,4 +152,36 @@ fn empty_updater_key_skips_registration() {
     assert!(!crate::updater_enabled(Some(&json!({"pubkey":""}))));
     assert!(!crate::updater_enabled(None));
     assert!(crate::updater_enabled(Some(&json!({"pubkey":"key"}))));
+}
+
+#[test]
+fn damaged_pairing_is_not_overwritten() {
+    let dir = crate::fixture();
+    let path = dir.path().join(PAIRING);
+    for bytes in ["{", "null", r#"{"token":"short"}"#] {
+        fs::write(&path, bytes).unwrap();
+        assert!(Tunnel::new(3188, dir.path().into()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn startup_deadline_stops_only_unready_host() {
+    let dir = crate::fixture();
+    let t = Tunnel::new(3188, dir.path().into()).unwrap();
+    t.lock().auth = Auth::new("checking");
+    assert_eq!(
+        t.start_devtunnel(None, false).await.unwrap_err().status,
+        409
+    );
+    for status in ["running", "starting"] {
+        let stop = {
+            let mut s = t.lock();
+            s.status = status;
+            s.stop.subscribe()
+        };
+        t.watch_startup(0, stop.clone()).await;
+        assert_eq!(*stop.borrow(), status == "starting");
+    }
+    assert_eq!(t.snapshot(true)["status"], "error");
 }

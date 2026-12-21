@@ -131,3 +131,14 @@ it('sanitizes markdown, renders safe links and retains copyable highlighted code
   expect(dom.querySelector('pre code')?.textContent).toBe('const v = 42;');
   expect(dom.querySelector('.hljs-keyword')).toBeTruthy();
 });
+
+it('ends unfinished tool animations only when the reply ends', () => {
+  const tool = { id: 't', type: 'tool' as const, kind: 'execute', status: 'in_progress', title: 'build' };
+  const msg = { ...base, streaming: true, blocks: [tool, { id: 'b', type: 'text' as const, text: 'ok' }] };
+  publish(snapshot(1, { messages: [msg] }));
+  render(<Timeline />);
+  expect(screen.getByText('正在执行 build')).toHaveClass('shimmer-text');
+  publish(snapshot(2, { messages: [{ ...msg, streaming: false, stopReason: 'cancelled' }] }));
+  expect(screen.getByText('已中断 · build')).not.toHaveClass('shimmer-text');
+  expect(screen.queryByText(/正在执行/)).toBeNull();
+});

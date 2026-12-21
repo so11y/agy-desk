@@ -6,7 +6,7 @@ export function AuthOverlay() {
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
   const [pairing, setPairing] = useState(false);
-  return <div className="auth-overlay show">
+  return <div className="auth-overlay">
     <form className="auth-box" role="dialog" aria-label="配对验证" aria-modal="true" onSubmit={async e => {
       e.preventDefault();
       if (!token.trim() || pairing) return;

@@ -38,12 +38,17 @@ jobs:
             throw "Unexpected devtunnel.exe SHA-256: $hash"
           }
 
-      - name: Install web dependencies, test, and build
+      - name: Install web dependencies
         working-directory: web
-        run: |
-          npm ci
-          npm test
-          npm run build
+        run: npm ci
+
+      - name: Test web
+        working-directory: web
+        run: npm test
+
+      - name: Build web
+        working-directory: web
+        run: npm run build
 
       - name: Run Rust unit & integration tests
         working-directory: src-tauri

@@ -107,11 +107,11 @@ it('persists default Turbo and connects and disconnects ACP inside settings', as
   const { requests } = await start();
   fireEvent.click(document.getElementById('settingsTrigger')!);
   const sheet = within(screen.getByRole('dialog', { name: '设置' }));
-  const toggle = sheet.getByRole('switch', { name: '默认开启 Turbo' });
+  const toggle = sheet.getByRole('switch', { name: '新会话默认开启 Turbo' });
   expect(toggle).not.toBeChecked();
   fireEvent.click(toggle);
   expect(requests[0]).toMatchObject({ path: '/api/settings', body: { defaultApprovalPolicy: 'turbo' } });
-  await requests[0].reply({ snapshot: snapshot(2, { defaultApprovalPolicy: 'turbo', approvalPolicy: 'turbo' }) });
+  await requests[0].reply({ snapshot: snapshot(2, { defaultApprovalPolicy: 'turbo', approvalPolicy: 'ask' }) });
   expect(toggle).toBeChecked();
   fireEvent.click(sheet.getByText('断开连接'));
   expect(requests[1]).toMatchObject({ path: '/api/agents/agy/disconnect', body: {} });
@@ -136,7 +136,7 @@ it('keeps mode hidden and handles model, approval, permissions and archive actio
   fireEvent.click(screen.getByText('Neon'));
   expect(screen.queryByText('隐藏模式')).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('Carbon'));
-  expect(requests[0]).toMatchObject({ path: '/api/session/config', body: { configId: 'model', value: 'b' } });
+  expect(requests[0]).toMatchObject({ path: '/api/session/config', body: { sessionId: 'session', configId: 'model', value: 'b' } });
   fireEvent.click(screen.getByText('完成'));
   fireEvent.click(screen.getByText('审批'));
   fireEvent.click(screen.getByText('Turbo（全自动）'));
@@ -167,4 +167,29 @@ it('locks the mobile layout to the visual viewport when the keyboard opens', asy
   viewport.offsetTop = 0;
   act(() => viewport.dispatchEvent(new Event('resize')));
   expect(document.body).not.toHaveClass('kb-open');
+});
+
+it('accepts a new HTTP instance after a last revision from the old socket', async () => {
+  const { requests, sockets } = await start();
+  fireEvent.focus(window);
+  sockets[0].sendSnapshot(snapshot(2));
+  await requests[0].reply({ snapshot: { ...snapshot(1), instanceId: 'restart' } });
+  expect(sockets[0].close).toHaveBeenCalled();
+  expect(useGateway.getState().snapshot?.instanceId).toBe('restart');
+  sockets[0].sendSnapshot(snapshot(3));
+  expect(useGateway.getState().snapshot?.instanceId).toBe('restart');
+});
+
+it('shows only real connected tiers and dismisses model settings on session switch', async () => {
+  const { sockets } = await start(snapshot(1, {
+    configOptions: [{ id: 'model', name: 'Model', currentValue: 'a', options: [{ value: 'a' }] }],
+  }));
+  expect(screen.getByTitle('账号与订阅信息')).toHaveTextContent('账号');
+  fireEvent.click(screen.getByText('a'));
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  sockets[0].sendSnapshot(snapshot(2, { sessionId: 'other', tier: { name: 'Pro' } }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(screen.getByTitle('账号与订阅信息')).toHaveTextContent('Pro');
+  sockets[0].sendSnapshot(snapshot(3, { status: 'disconnected', sessionId: null, tier: { name: 'Pro' } }));
+  expect(screen.getByTitle('账号与订阅信息')).toHaveTextContent('账号');
 });

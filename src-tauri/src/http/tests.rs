@@ -166,7 +166,9 @@ async fn host_origin_and_csrf_are_independent_of_pairing() {
             r#"{"defaultApprovalPolicy":"turbo"}"#,
         )
         .await;
-    assert_eq!(data(r).await["snapshot"]["agy"]["approvalPolicy"], "turbo");
+    let state = data(r).await;
+    assert_eq!(state["snapshot"]["agy"]["approvalPolicy"], "ask");
+    assert_eq!(state["snapshot"]["agy"]["defaultApprovalPolicy"], "turbo");
     assert_eq!(
         f.call(
             f.post("/api/settings").header(AUTHORIZATION, f.bearer()),
@@ -210,16 +212,17 @@ async fn pairing_redirect_cookie_snapshot_and_rotation() {
     assert_eq!(snap["tunnel"], json!({"mode":"lan","status":"idle"}));
     assert!(!v.to_string().contains("pairingUrl"));
     assert!(snap.get("tunnelTools").is_none());
-    assert_eq!(snap["agents"][1]["enabled"], false);
+    assert!(snap.get("agents").is_none());
+    for key in ["sessions", "agentInfo", "appDataDir"] {
+        assert!(snap["agy"].get(key).is_none());
+    }
     assert_eq!(snap["agy"]["sessionTitle"], "新对话");
     for k in [
         "error",
         "cwd",
-        "agentInfo",
         "account",
         "tier",
         "activeTurnId",
-        "sessions",
         "messages",
         "pendingPermissions",
         "status",
@@ -239,7 +242,21 @@ async fn pairing_redirect_cookie_snapshot_and_rotation() {
         .as_str()
         .unwrap()
         .contains(&f.token));
-    assert!(desktop["tunnelTools"].get("devtunnel").is_some());
+    assert!(desktop["devtunnelAvailable"].is_boolean());
+    assert!(desktop.get("agyPath").is_some());
+    assert!(desktop["tunnel"].get("logs").is_none());
+    let agy = desktop["agy"].as_object().unwrap();
+    assert_eq!(agy.len(), 6);
+    for k in [
+        "status",
+        "error",
+        "tier",
+        "account",
+        "cwd",
+        "pendingPermissions",
+    ] {
+        assert!(agy.contains_key(k));
+    }
     assert_eq!(snap["instanceId"], desktop["instanceId"]);
     assert!(desktop["revision"].as_u64() > snap["revision"].as_u64());
     f.state.rotate().unwrap();
@@ -358,4 +375,47 @@ async fn ws_real_upgrade_rotation_closes_with_4001() {
     f.state.stop();
     task.await.unwrap().unwrap();
     events.await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_upload_times_out_and_releases_all_slots() {
+    let f = Fixture::new();
+    let _rx = f.state.hub.mock_connected();
+    for _ in 0..5 {
+        let body = Body::from_stream(stream::pending::<std::io::Result<Bytes>>());
+        assert_eq!(f.call(f.upload(), body).await.status(), 408);
+        assert_eq!(f.count(), 0);
+    }
+}
+
+#[test]
+fn concurrent_desktop_and_web_snapshots_follow_sample_order() {
+    let f = Fixture::new();
+    let mut samples = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..4)
+            .map(|i| {
+                let state = f.state.clone();
+                scope.spawn(move || {
+                    (0..32)
+                        .map(|_| {
+                            state.clients.fetch_add(1, Ordering::SeqCst);
+                            let snap = state.snapshot(i % 2 == 0);
+                            (
+                                snap["revision"].as_u64().unwrap(),
+                                snap["clients"]["remote"].as_u64().unwrap(),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    samples.sort_unstable();
+    assert!(samples
+        .windows(2)
+        .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1));
 }

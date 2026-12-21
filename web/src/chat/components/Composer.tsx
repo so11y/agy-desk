@@ -62,7 +62,7 @@ export function Composer() {
   const hasText = useComposer(s => !!s.text.trim());
   const count = useComposer(s => s.drafts.length);
   const failed = useComposer(s => s.drafts.some(hasFailed));
-  const submitting = useComposer(s => s.submitting);
+  const submitting = useComposer(s => !!s.submitting);
   const pending = useComposer(s => s.pendingSend);
   const enabled = online && connected(status) && !!sessionId && !submitting;
   const allowFiles = enabled && count < 5;
@@ -87,7 +87,10 @@ export function Composer() {
               <ApprovalMenu />
               {status === 'busy' && <button className="stop-circle" id="stopBtn"
                 disabled={!online} title="停止当前回复" aria-label="停止当前回复"
-                onClick={() => void action('/api/chat/cancel', { turnId })}>
+                onClick={() => {
+                  useComposer.getState().cancelPending();
+                  void action('/api/chat/cancel', { turnId });
+                }}>
                 <Square size={13} fill="currentColor" />
               </button>}
               <button className="send-circle" id="sendBtn" title={label} aria-label={label}

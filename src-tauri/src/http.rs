@@ -339,6 +339,7 @@ async fn process(state: Arc<AppState>, req: Request) -> Result<Response> {
             }
             "/api/session/config" => {
                 hub.change(Change::Config {
+                    session: get("sessionId").into(),
                     config: get("configId").into(),
                     value: get("value").into(),
                 })
@@ -407,7 +408,10 @@ async fn upload(
     let mut upload = state
         .attachments
         .begin(&name, session, format!("remote:{}", ctx.peer))?;
-    while let Some(frame) = body.frame().await {
+    while let Some(frame) = timeout(Duration::from_secs(30), body.frame())
+        .await
+        .map_err(|_| Error::new(408, "上传超时，请重试"))?
+    {
         check()?;
         let frame = frame.map_err(|_| Error::bad("上传已中断"))?;
         if let Some(bytes) = frame.data_ref() {
@@ -484,11 +488,6 @@ async fn socket_loop(state: Arc<AppState>, mut socket: WebSocket, version: u64) 
                 if !matches!(timeout(Duration::from_secs(5),socket.send(Message::Ping(Bytes::new()))).await,Ok(Ok(()))){break}
                 Message::Text(r#"{"type":"heartbeat"}"#.into())
             }
-            result=frames.changed()=>{
-                if result.is_err(){break}
-                let Some(frame)=frames.borrow_and_update().clone()else{continue};
-                Message::Text(frame)
-            }
             incoming=socket.next()=>{
                 match incoming{
                     Some(Ok(Message::Pong(_)))=>alive=true,
@@ -496,6 +495,11 @@ async fn socket_loop(state: Arc<AppState>, mut socket: WebSocket, version: u64) 
                     _=>{}
                 }
                 continue
+            }
+            result=frames.changed()=>{
+                if result.is_err(){break}
+                let Some(frame)=frames.borrow_and_update().clone()else{continue};
+                Message::Text(frame)
             }
         };
         if state.tunnel.version() != version {

@@ -155,11 +155,13 @@ fn device_code(s: &str) -> Option<(String, String)> {
 struct Auth {
     status: &'static str,
     logged_in: bool,
+    #[serde(skip)]
     account: Option<String>,
     provider: Option<String>,
     verification_url: Option<String>,
     user_code: Option<String>,
     error: Option<String>,
+    #[serde(skip)]
     token_expired: bool,
 }
 impl Auth {
@@ -242,7 +244,6 @@ struct Inner {
     lan: String,
     auth: Auth,
     error: Option<String>,
-    logs: VecDeque<String>,
     generation: u64,
     stop: watch::Sender<bool>,
 }
@@ -254,9 +255,8 @@ impl Inner {
         self.mode = "lan";
         self.status = "idle";
         self.public = None;
-        self.logs.clear();
         self.error = None;
-        if self.auth.status == "logging_in" {
+        if matches!(self.auth.status, "logging_in" | "checking") {
             self.auth = Auth::new("logged_out");
         }
     }
@@ -282,13 +282,19 @@ impl Output {
 impl Tunnel {
     pub fn new(port: u16, dir: PathBuf) -> Result<Self> {
         let path = dir.join(PAIRING);
-        let saved = storage::read_json(&path);
-        let token = match saved["token"].as_str().filter(|s| {
-            s.len() == 32
-                && s.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
-        }) {
+        let saved = storage::read_json(&path)?;
+        let token = match saved
+            .as_ref()
+            .and_then(|v| v["token"].as_str())
+            .filter(|s| {
+                s.len() == 32
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+            }) {
             Some(t) => t.into(),
+            None if saved.is_some() => {
+                return Err(Error::bad("配对配置无效，请检查 agy-desk-pairing.json"))
+            }
             None => {
                 let t = token();
                 storage::save_json(&path, &json!({"token":t}))?;
@@ -305,7 +311,6 @@ impl Tunnel {
             lan: format!("http://{ip}:{port}"),
             auth: Auth::new("unknown"),
             error: None,
-            logs: VecDeque::new(),
             generation: 0,
             stop: watch::channel(false).0,
         };
@@ -347,8 +352,8 @@ impl Tunnel {
         if !desktop {
             return json!({"mode":s.mode,"status":s.status});
         }
-        json!({"mode":s.mode,"status":s.status,"port":self.port,"lanUrl":s.lan,"lanPairingUrl":format!("{}/?token={}",s.lan,s.token),
-            "publicUrl":s.public,"pairingUrl":s.pairing(),"tokenVersion":s.version,"error":s.error,"logs":s.logs,"devtunnelAuth":s.auth})
+        json!({"mode":s.mode,"status":s.status,"port":self.port,
+            "publicUrl":s.public,"pairingUrl":s.pairing(),"error":s.error,"devtunnelAuth":s.auth})
     }
     pub fn pairing_url(&self) -> String {
         self.lock().pairing()
@@ -413,6 +418,8 @@ impl Tunnel {
     }
 
     pub async fn check_devtunnel_auth(&self, path: Option<&Path>, op: u64) -> Result<()> {
+        self.current(op)?.auth = Auth::new("checking");
+        self.notify();
         let auth = if let Some(path) = path {
             match self.output(path, op, &["user", "show", "-j"], 12).await {
                 Ok(out) => parse_auth(&format!("{}\n{}", out.stdout, out.stderr), out.ok),
@@ -432,6 +439,9 @@ impl Tunnel {
     pub async fn logout_devtunnel(&self, path: Option<PathBuf>) -> Result<()> {
         let op = {
             let mut s = self.lock();
+            if s.auth.status == "checking" {
+                return Err(Error::conflict("正在检查隧道登录状态"));
+            }
             s.reset();
             self.notify();
             s.generation
@@ -460,16 +470,15 @@ impl Tunnel {
     pub async fn start_devtunnel(&self, path: Option<PathBuf>, github: bool) -> Result<()> {
         let op = {
             let mut s = self.lock();
-            if s.auth.status == "logging_in" {
-                return Ok(());
+            if matches!(s.auth.status, "logging_in" | "checking") || s.status == "starting" {
+                return Err(Error::conflict("隧道正在启动"));
             }
             s.reset();
+            s.auth = Auth::new("checking");
             s.generation
         };
-        let Some(path) = path else {
-            return self.fail(op, Error::bad(MISSING));
-        };
-        self.check_devtunnel_auth(Some(&path), op).await?;
+        self.check_devtunnel_auth(path.as_deref(), op).await?;
+        let path = path.ok_or_else(|| Error::bad(MISSING))?;
         let auth = self.current(op)?.auth.clone();
         if auth.logged_in {
             return self.launch(path, op).await;
@@ -594,7 +603,7 @@ impl Tunnel {
             .account
             .ok_or_else(|| Error::bad("无法确认当前隧道账号"))?;
         let label = format!("agy-desk-p{}", self.port);
-        let saved = storage::read_json(&self.dir.join(TUNNEL));
+        let saved = storage::read_json(&self.dir.join(TUNNEL))?.unwrap_or_default();
         let out = self.output(path, op, &["list", "-j"], 15).await?;
         let result = out.json();
         let list = result["tunnels"]
@@ -696,6 +705,22 @@ impl Tunnel {
         )?;
         Ok((id, uri))
     }
+    async fn watch_startup(&self, op: u64, mut stop: watch::Receiver<bool>) {
+        if timeout(Duration::from_secs(45), stop.changed())
+            .await
+            .is_ok()
+        {
+            return;
+        }
+        if let Ok(mut s) = self.current(op) {
+            if s.status == "starting" {
+                s.reset();
+                s.status = "error";
+                s.error = Some("公网隧道启动超时，请重试".into());
+                self.notify();
+            }
+        }
+    }
     async fn launch(&self, path: PathBuf, op: u64) -> Result<()> {
         {
             let mut s = self.current(op)?;
@@ -717,6 +742,9 @@ impl Tunnel {
             }
         };
         let mut stop = s.stop.subscribe();
+        let watcher = self.clone();
+        let cancel = stop.clone();
+        tokio::spawn(async move { watcher.watch_startup(op, cancel).await });
         let tunnel = self.clone();
         tokio::spawn(async move {
             let _job = job;
@@ -738,9 +766,6 @@ impl Tunnel {
                     if clean.is_empty() {
                         continue;
                     }
-                    if s.logs.len() == 8 {
-                        s.logs.pop_front();
-                    }
                     let lower = clean.to_ascii_lowercase();
                     expired |= TOKEN_EXPIRED.is_match(&clean)
                         || ["not logged in", "unauthorized", "login required"]
@@ -750,13 +775,12 @@ impl Tunnel {
                         uri.clone()
                             .filter(|_| lower.contains("ready to accept connections"))
                     });
-                    s.logs.push_back(clean);
                     if let Some(url) = url {
                         s.public = Some(url);
                         s.status = "running";
                         s.error = None;
+                        tunnel.notify();
                     }
-                    tunnel.notify();
                 }
             }
             let status = tokio::select! {_=stop.changed()=>return,status=child.wait()=>status};

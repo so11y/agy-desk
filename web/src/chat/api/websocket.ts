@@ -64,14 +64,14 @@ export function startGateway() {
     }
     checking = true;
     clearTimeout(timer);
-    const previous = state().snapshot;
+    const previousInstance = state().snapshot?.instanceId;
     try {
       const result = await api('/api/state');
       if (stopped() || !result) return;
       if (!result.snapshot) throw new Error('缺少网关状态');
       const current = state().snapshot;
       state().setOnline(true);
-      if (previous === current || current?.instanceId === result.snapshot.instanceId) {
+      if (previousInstance === current?.instanceId || current?.instanceId === result.snapshot.instanceId) {
         if (current && current.instanceId !== result.snapshot.instanceId) retire();
         state().accept(result.snapshot);
       }

@@ -52,7 +52,7 @@ function AssistantBody({ message, follow }: { message: Message; follow: Follow }
   return <>
     <div className="msg-blocks">
       {content.map((block, i) => <MessageBlock key={block.id} block={block} follow={follow}
-        streaming={!!streaming && (block.type === 'thought' || i === content.length - 1)} />)}
+        streaming={!!streaming && (block.type !== 'text' || i === content.length - 1)} />)}
     </div>
     {streaming && content.at(-1)?.type !== 'text' &&
       <div className="working-line"><span className="shimmer-text">Working</span></div>}
@@ -102,7 +102,7 @@ function Welcome() {
       <h2>连接本机 Antigravity</h2><p>点击下方按钮建立 ACP 会话。</p>
       <button className="primary" disabled={!online || !status || status === 'connecting'}
         onClick={() => void action('/api/agents/agy/connect')}>
-        {status === 'connecting' ? '正在连接…' : '连接 Antigravity (agy)'}
+        {status === 'connecting' ? '正在连接…' : '连接 Antigravity'}
       </button>
     </>}
   </div>;

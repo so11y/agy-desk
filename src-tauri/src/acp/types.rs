@@ -18,10 +18,12 @@ pub fn string<'a>(v: &'a Value, default: &'a str) -> &'a str {
 }
 
 pub fn normalized(raw: &str) -> String {
-    let decoded = percent_decode_str(raw.trim())
-        .decode_utf8()
-        .unwrap_or_else(|_| raw.trim().into());
-    let mut path = decoded.as_ref();
+    let raw = raw.trim();
+    let file_path = raw
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("file://"))
+        .and_then(|_| Url::parse(raw).ok()?.to_file_path().ok());
+    let mut path = file_path.as_ref().and_then(|p| p.to_str()).unwrap_or(raw);
     if matches!(path.as_bytes(), [b'/', b'a'..=b'z' | b'A'..=b'Z', b':', ..]) {
         path = &path[1..]
     }
@@ -234,20 +236,20 @@ impl Message {
         } else {
             MAX_TEXT - self.text_units
         };
-        if remaining == 0 || self.blocks.len() >= 128 {
+        let ty = if thought { "thought" } else { "text" };
+        let merge = self.blocks.last().is_some_and(|block| block["type"] == ty);
+        if remaining == 0 || (!merge && self.blocks.len() >= 128) {
             self.truncated = true;
             return;
         }
         let t = clip(text, remaining);
         self.truncated |= t != text;
-        let ty = if thought {
+        if thought {
             self.thought_units += t.encode_utf16().count();
-            "thought"
         } else {
             self.text.push_str(&t);
             self.text_units += t.encode_utf16().count();
-            "text"
-        };
+        }
         if let Some(Value::String(prev)) = self
             .blocks
             .last_mut()

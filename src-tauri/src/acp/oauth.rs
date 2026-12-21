@@ -139,7 +139,7 @@ mod tests {
             .set_modified(future)
             .unwrap();
         sync(&dir).unwrap();
-        assert_eq!(storage::read_json(&src)["n"], 2);
+        assert_eq!(storage::read_json(&src).unwrap().unwrap()["n"], 2);
         let old = token_stat(&src).unwrap();
         save(&src, "different@example.com", 3);
         assert!(unchanged(&src, old).is_err());

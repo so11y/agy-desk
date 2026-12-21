@@ -24,7 +24,7 @@ export function SettingsSheet() {
     <div className="settings-list">
       <div className="setting-row">
         <div className="setting-info">
-          <div className="setting-title">Antigravity (ACP)</div>
+          <div className="setting-title">Antigravity</div>
           <div className="setting-desc">{online ? descriptions[status] : '当前与电脑端网关断开，恢复后可操作'}</div>
         </div>
         <button id="settingsAcpBtn" className={'setting-action-btn ' + (ready ? 'disconnect' : 'connect')}
@@ -38,11 +38,11 @@ export function SettingsSheet() {
       </div>
       <label className="setting-row setting-toggle-row" htmlFor="defaultTurboToggle">
         <span className="setting-info">
-          <span className="setting-title">默认开启 Turbo</span>
-          <span className="setting-desc block">重启后默认自动放行单次权限审批，仍可在输入框随时切换</span>
+          <span className="setting-title">新会话默认开启 Turbo</span>
+          <span className="setting-desc block">新建或载入会话时自动放行单次权限审批。当前会话可在输入框单独切换。</span>
         </span>
         <span className="switch">
-          <input id="defaultTurboToggle" type="checkbox" role="switch" aria-label="默认开启 Turbo"
+          <input id="defaultTurboToggle" type="checkbox" role="switch" aria-label="新会话默认开启 Turbo"
             disabled={!online || desired !== null} checked={desired ?? turbo} onChange={async e => {
               const checked = e.target.checked;
               setDesired(checked);

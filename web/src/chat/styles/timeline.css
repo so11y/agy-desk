@@ -108,7 +108,6 @@
   padding: 0 2px;
 }
 .msg.user .msg-meta { justify-content: flex-end; }
-.msg.user button[hidden] { display: none; }
 .message-attachments {
   display: flex;
   flex-wrap: wrap;

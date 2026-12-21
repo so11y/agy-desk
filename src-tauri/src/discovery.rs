@@ -1,9 +1,7 @@
-use serde_json::{json, Value};
 use std::{
     env,
     ffi::OsString,
     path::{Path, PathBuf},
-    time::Instant,
 };
 
 pub fn child_environment() -> impl Iterator<Item = (OsString, OsString)> {
@@ -52,9 +50,6 @@ fn provision_tunnel(base: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
 pub struct Discovery {
     pub agy: Option<PathBuf>,
     pub devtunnel: Option<PathBuf>,
-    pub agents: Value,
-    pub tools: Value,
-    checked: Instant,
 }
 
 impl Discovery {
@@ -64,7 +59,6 @@ impl Discovery {
                 .map(|p| PathBuf::from(p).join("agy/bin/agy.exe"))
                 .filter(|p| p.is_file())
         });
-        let codex = in_path("codex");
         let exe = env::current_exe().ok();
         let devtunnel = [
             Some(resources),
@@ -81,24 +75,7 @@ impl Discovery {
             let base = exe.as_deref()?.parent()?;
             provision_tunnel(base, include_bytes!("../../bin/devtunnel.exe")).ok()
         });
-        let agents = json!([
-            {"id":"agy","name":"Antigravity","cli":"agy","protocol":"ACP v1","found":agy.is_some(),
-                "path":agy,"enabled":true,"disabledReason":null},
-            {"id":"codex","name":"Codex","cli":"codex","protocol":"App Server","found":codex.is_some(),
-                "path":codex,"enabled":false,"disabledReason":"暂未启用"}
-        ]);
-        let tools = json!({"devtunnel":devtunnel,"cloudflared":in_path("cloudflared"),"frpc":in_path("frpc")});
-        Self {
-            agy,
-            devtunnel,
-            agents,
-            tools,
-            checked: Instant::now(),
-        }
-    }
-
-    pub fn stale(&self) -> bool {
-        self.checked.elapsed().as_secs() >= 15
+        Self { agy, devtunnel }
     }
 }
 
