@@ -16,13 +16,14 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
   const pairingUrl = tunnelState?.pairingUrl;
   const [qr, setQr] = useState<{ key: string; src: string } | null>(null);
   const [requesting, setRequesting] = useState(false);
+  const [pendingPublic, setPendingPublic] = useState(false);
   const [choseLan, setChoseLan] = useState(false);
   const [wantPublicLogin, setWantPublicLogin] = useState(false);
 
   const qrSrc = qr && qr.key === pairingUrl ? qr.src : '';
   const checking = devtunnelAuth?.status === 'checking';
   const isLoggingIn = devtunnelAuth?.status === 'logging_in';
-  const isStarting = tunnelState?.mode === 'devtunnel' && tunnelState.status === 'starting';
+  const isStarting = (tunnelState?.mode === 'devtunnel' && tunnelState.status === 'starting') || pendingPublic;
   const isRunning = tunnelState?.mode === 'devtunnel' && tunnelState.status === 'running';
   const isTunnelActive = isLoggingIn || isStarting || isRunning;
   const isLoggedIn = !!devtunnelAuth?.loggedIn;
@@ -77,13 +78,16 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
 
   async function startTunnel(selected: 'github' | 'microsoft' = 'microsoft') {
     setRequesting(true);
+    setPendingPublic(true);
     setWantPublicLogin(false);
     await call('start_devtunnel', { provider: selected });
+    setPendingPublic(false);
     setRequesting(false);
   }
 
   async function selectLan() {
     setWantPublicLogin(false);
+    setPendingPublic(false);
     setChoseLan(true);
     if (!isTunnelActive) return;
     setRequesting(true);
@@ -92,8 +96,8 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
   }
 
   async function selectPublic() {
-    if (isTunnelActive || requesting || checking || tunnelUnavailable) return;
-    if (isLoggedIn) {
+    if (isTunnelActive || tunnelUnavailable || !snapshot) return;
+    if (isLoggedIn || checking || !devtunnelAuth || devtunnelAuth.status === 'unknown') {
       await startTunnel('microsoft');
     } else {
       setWantPublicLogin(true);
@@ -209,7 +213,6 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
           <Segmented
             size="small"
             value={publicSelected ? 'public' : 'lan'}
-            disabled={requesting}
             onChange={val => {
               if (val === 'lan') void selectLan();
               else void selectPublic();
@@ -219,7 +222,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
               {
                 label: '公网',
                 value: 'public',
-                disabled: checking || tunnelUnavailable,
+                disabled: !snapshot || tunnelUnavailable,
               },
             ]}
           />

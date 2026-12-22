@@ -168,3 +168,30 @@ it('confirms QR rotation via Popconfirm and reports failed device code copy inde
   send(s);
   expect(await screen.findByText('已打开 GitHub 登录页，请手动复制验证码')).toBeInTheDocument();
 });
+
+it('switches to public tunnel immediately even while auth is checking', async () => {
+  const { send, finish } = await start(true);
+  const checkingSnap = snapshot(3, false);
+  checkingSnap.tunnel.devtunnelAuth = {
+    status: 'checking',
+    loggedIn: false,
+    provider: null,
+    error: null,
+  };
+  send(checkingSnap);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
+  });
+  await act(async () => {
+    fireEvent.click(await screen.findByText('公网'));
+  });
+  expect(mocks.invoke).toHaveBeenCalledWith('start_devtunnel', { provider: 'microsoft' });
+  expect(screen.getByText('正在建立公网隧道…')).toBeInTheDocument();
+  const runningSnap = snapshot(4, true);
+  runningSnap.tunnel.mode = 'devtunnel';
+  runningSnap.tunnel.status = 'running';
+  runningSnap.tunnel.publicUrl = 'https://example.devtunnels.ms';
+  runningSnap.tunnel.pairingUrl = 'https://example.devtunnels.ms/?token=tok';
+  await finish(runningSnap);
+  expect(screen.getByText('https://example.devtunnels.ms/?token=tok')).toBeInTheDocument();
+});

@@ -169,7 +169,7 @@ fn damaged_pairing_is_not_overwritten() {
 async fn startup_deadline_stops_only_unready_host() {
     let dir = crate::fixture();
     let t = Tunnel::new(3188, dir.path().into()).unwrap();
-    t.lock().auth = Auth::new("checking");
+    t.lock().status = "starting";
     assert_eq!(
         t.start_devtunnel(None, false).await.unwrap_err().status,
         409

@@ -534,23 +534,40 @@ impl Tunnel {
     }
 
     pub async fn start_devtunnel(&self, path: Option<PathBuf>, github: bool) -> Result<()> {
-        let op = {
+        let (op, already_logged_in) = {
             let mut s = self.lock();
-            if matches!(s.auth.status, "logging_in" | "checking") || s.status == "starting" {
+            if s.auth.status == "logging_in" || s.status == "starting" {
                 return Err(Error::conflict("隧道正在启动"));
             }
+            let logged = s.auth.logged_in;
             s.reset();
-            s.auth = Auth::new("checking");
-            s.generation
+            s.mode = "devtunnel";
+            s.status = "starting";
+            if !logged {
+                s.auth = Auth::new("checking");
+            }
+            self.notify();
+            (s.generation, logged)
         };
-        self.check_devtunnel_auth(path.as_deref(), op).await?;
-        let path = path.ok_or_else(|| Error::bad(MISSING))?;
+        if !already_logged_in {
+            if let Err(err) = self.check_devtunnel_auth(path.as_deref(), op).await {
+                return self.fail(op, err);
+            }
+        }
+        let path = match path {
+            Some(p) => p,
+            None => return self.fail(op, Error::bad(MISSING)),
+        };
         let auth = self.current(op)?.auth.clone();
         if auth.logged_in {
             return self.launch(path, op).await;
         }
         if auth.token_expired {
             let _ = self.output(&path, op, &["user", "logout"], 10).await;
+        }
+        {
+            let mut s = self.current(op)?;
+            s.status = "idle";
         }
         self.login_devtunnel(path, op, github)
     }
