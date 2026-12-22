@@ -684,7 +684,7 @@ async fn proxy_http(
             if ctx.is_desktop && html.contains("</head>") {
                 const DESKTOP_SHELL_HEAD_INJECT: &str = concat!(
                     "<style>",
-                    ".agy-inset-shell > div.absolute.right-0.z-50 { padding-right: 144px !important; }",
+                    ".agy-inset-shell > div.absolute.right-0.z-50 { padding-right: 126px !important; }",
                     "</style>",
                     "<script>(function(){",
                     "var lt=0,lx=0,ly=0,drag=null;",

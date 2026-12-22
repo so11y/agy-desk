@@ -1,13 +1,13 @@
 [package]
 name = "agy-up"
-version = "0.3.0"
+version = "0.3.1"
 description = "Agy Up - Antigravity Hub desktop wrapper & remote gateway"
 authors = ["so11y"]
 edition = "2021"
 
 [lib]
 name = "agy_up_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = "2"
@@ -51,3 +51,10 @@ windows-sys = { version = "0.59", features = [
 hyper = { version = "1", features = ["client", "http1"] }
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = true

@@ -326,7 +326,7 @@ function DesktopShell() {
             aria-label="扫码连接"
             title={pairingOpen ? undefined : qrTip}
             data-active={pairingOpen ? 'true' : undefined}
-            className={`agy-win-btn ${remoteCount > 0 ? '!w-auto px-2' : ''}`}
+            className={`agy-win-btn agy-win-round ${remoteCount > 0 ? '!w-auto px-2' : ''}`}
           >
             <QrCode size={15} strokeWidth={1.7} />
             {remoteCount > 0 && (
