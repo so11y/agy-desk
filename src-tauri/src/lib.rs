@@ -290,7 +290,7 @@ async fn restart_hub(state: Desktop<'_>) -> CommandResult {
     Ok(state.snapshot())
 }
 #[tauri::command]
-fn reload_hub(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
+async fn reload_hub(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
     if let (Some(_), Some(wv)) = (state.hub.target(), app.get_webview("hub")) {
         let url = state
             .desktop_hub_url()
@@ -301,7 +301,7 @@ fn reload_hub(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
     Ok(())
 }
 #[tauri::command]
-fn open_pairing_window(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
+async fn open_pairing_window(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
     if let Some(win) = app.get_webview_window("pairing") {
         let _ = win.close();
         return Ok(());
@@ -340,7 +340,10 @@ fn open_pairing_window(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> 
         if let WindowEvent::Focused(false) = event {
             if !state_ref.tunnel.is_logging_in() {
                 *state_ref.pairing_closed_at.lock().unwrap() = Some(Instant::now());
-                let _ = win_ref.close();
+                let w = win_ref.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = w.close();
+                });
             }
         }
     });
