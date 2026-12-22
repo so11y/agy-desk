@@ -315,7 +315,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
       {tunnelState?.error && <div className="text-xs text-[#DC2626]">{tunnelState.error}</div>}
 
       {/* Clickable QR Code with AntD Popconfirm */}
-      <div className="self-center">
+      <div className="flex justify-center">
         <Popconfirm
           title="刷新配对码？"
           description="刷新后已连接的手机设备将被断开"

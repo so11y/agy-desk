@@ -27,8 +27,7 @@ const THEME = {
     controlHeightSM: 26,
     fontSize: 13,
     fontFamily: '"Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif',
-    boxShadowSecondary:
-      '0 16px 40px -12px rgba(15, 23, 42, 0.14), 0 4px 14px -4px rgba(15, 23, 42, 0.06)',
+    boxShadowSecondary: '0 4px 14px rgba(15, 23, 42, 0.06)',
   },
   components: {
     Button: {
@@ -255,10 +254,18 @@ function DesktopShell() {
             }}
             trigger="click"
             placement="bottomRight"
-            arrow={{ pointAtCenter: true }}
-            classNames={{ root: 'agy-qr-popover' }}
+            arrow={false}
+            styles={{
+              container: {
+                padding: 0,
+                borderRadius: 14,
+                border: '1px solid #E5E7EB',
+                boxShadow: '0 4px 14px rgba(15, 23, 42, 0.06)',
+                overflow: 'hidden',
+              },
+            }}
             content={
-              <div className="w-[328px]">
+              <div className="w-[312px]">
                 <PairingPanel
                   snapshot={snapshot}
                   flash={flash}

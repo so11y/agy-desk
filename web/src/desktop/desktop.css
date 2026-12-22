@@ -38,14 +38,6 @@ input {
   user-select: text;
 }
 
-.agy-qr-popover .ant-popover-inner,
-.agy-qr-popover .ant-popover-container {
-  padding: 0;
-  border-radius: 16px;
-  overflow: hidden;
-  border: 1px solid rgba(15, 23, 42, 0.08);
-}
-
 .agy-close-btn:hover {
   background-color: #fee2e2 !important;
   color: #dc2626 !important;
