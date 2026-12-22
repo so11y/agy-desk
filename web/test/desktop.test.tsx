@@ -134,6 +134,31 @@ it('handles verified iframe header drag/maximize messages and rejects untrusted 
     }),
   );
   expect(mocks.win.toggleMaximize).toHaveBeenCalledTimes(1);
+
+  const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
+  const controls = screen.getByTestId('top-controls');
+  vi.spyOn(controls, 'getBoundingClientRect').mockReturnValue({
+    width: 206,
+    height: 40,
+    top: 0,
+    right: 206,
+    bottom: 40,
+    left: 0,
+    x: 0,
+    y: 0,
+    toJSON: () => ({}),
+  });
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      origin: 'http://127.0.0.1:50000',
+      source: iframe.contentWindow,
+      data: { type: 'agy-up-ready' },
+    }),
+  );
+  expect(postMessage).toHaveBeenCalledWith(
+    { type: 'agy-up-inset', right: 200 },
+    'http://127.0.0.1:50000',
+  );
 });
 
 it('shows chooser when not logged in and reveals QR after choosing LAN', async () => {

@@ -396,7 +396,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     .unwrap();
     assert!(html.contains(r#"other={"csrfToken":""}"#));
     assert!(html.contains(r#"window.__APP_CONFIG__={"csrfToken":"mock-csrf-token"}"#));
-    assert!(!html.contains("padding-right: 126px"));
+    assert!(!html.contains("var(--agy-up-right, 126px)"));
 
     // Desktop loopback bridge requires no gateway cookie, injects csrfToken, rewrites frame-ancestors, and survives pairing rotation
     state.rotate().unwrap();
@@ -422,7 +422,9 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     )
     .unwrap();
     assert!(desk_html.contains("\"csrfToken\":\"mock-csrf-token\""));
-    assert!(desk_html.contains("padding-right: 126px"));
+    assert!(desk_html.contains("var(--agy-up-right, 126px)"));
+    assert!(desk_html.contains("agy-up-inset"));
+    assert!(desk_html.contains("agy-up-ready"));
     assert!(desk_html.contains("agy-up-drag"));
 
     // Desktop bridge rejects untrusted Origin on POST

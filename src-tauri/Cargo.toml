@@ -1,6 +1,6 @@
 [package]
 name = "agy-up"
-version = "0.3.1"
+version = "0.3.2"
 description = "Agy Up - Antigravity Hub desktop wrapper & remote gateway"
 authors = ["so11y"]
 edition = "2021"

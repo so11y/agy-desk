@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
-import { App as AntdApp, Button, ConfigProvider, Popover, Spin } from 'antd';
+import { App as AntdApp, Button, ConfigProvider, Popover } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ArrowDownToLine, Copy, Minus, QrCode, RefreshCw, Square, X } from 'lucide-react';
 import { PairingPanel } from './PairingPanel';
@@ -44,6 +44,9 @@ const THEME = {
   },
 };
 
+const BASE_RIGHT_INSET = 126;
+const RIGHT_INSET_DELTA = 6;
+
 function frameOrigin(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
@@ -63,6 +66,7 @@ function DesktopShell() {
   const [updating, setUpdating] = useState(false);
   const accepted = useRef<DesktopSnapshot | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const controlsRef = useRef<HTMLDivElement | null>(null);
 
   const flash = useCallback(
     (msg: string) => {
@@ -131,7 +135,19 @@ function DesktopShell() {
       .catch(() => {});
   }, []);
 
-  // Receive drag / double-click-maximize intents from empty top-40px bar inside the hub iframe
+  const syncHeaderInset = useCallback(() => {
+    if (!expectedOrigin) return;
+    const win = iframeRef.current?.contentWindow;
+    const el = controlsRef.current;
+    if (!win || !el) return;
+    const width = el.getBoundingClientRect().width;
+    const right = width > 0
+      ? Math.max(BASE_RIGHT_INSET, Math.ceil(width) - RIGHT_INSET_DELTA)
+      : BASE_RIGHT_INSET;
+    win.postMessage({ type: 'agy-up-inset', right }, expectedOrigin);
+  }, [expectedOrigin]);
+
+  // Receive drag / double-click-maximize / ready intents from the hub iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!expectedOrigin || event.origin !== expectedOrigin) return;
@@ -141,11 +157,24 @@ function DesktopShell() {
         void getCurrentWindow().startDragging().catch(() => {});
       } else if (type === 'agy-up-maximize') {
         onToggleMaximize();
+      } else if (type === 'agy-up-ready') {
+        syncHeaderInset();
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [expectedOrigin, onToggleMaximize]);
+  }, [expectedOrigin, onToggleMaximize, syncHeaderInset]);
+
+  const remoteCount = snapshot?.clients.remote ?? 0;
+
+  useEffect(() => {
+    syncHeaderInset();
+    const el = controlsRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncHeaderInset());
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [syncHeaderInset, updateInfo, updating, remoteCount]);
 
   const call: PanelProps['call'] = async (cmd, args, msg) => {
     try {
@@ -210,7 +239,6 @@ function DesktopShell() {
   const isError = hub?.status === 'error' || (!!snapshot && !hasPath);
   const publicRunning = snapshot?.tunnel.mode === 'devtunnel' && snapshot.tunnel.status === 'running';
   const isLoggingIn = snapshot?.tunnel.devtunnelAuth.status === 'logging_in';
-  const remoteCount = snapshot?.clients.remote ?? 0;
 
   const qrTip = publicRunning
     ? `扫码连接（公网运行中${remoteCount > 0 ? `，${remoteCount} 设备` : ''}）`
@@ -221,7 +249,7 @@ function DesktopShell() {
   return (
     <div className="h-full w-full relative bg-white overflow-hidden">
       {/* Full-height Antigravity Hub iframe (merged into one top bar) */}
-      <main className="h-full w-full relative bg-[#F6F7F9]">
+      <main className="h-full w-full relative bg-white">
         {hub?.status === 'running' && hub.frameUrl ? (
           <iframe
             ref={iframeRef}
@@ -229,39 +257,39 @@ function DesktopShell() {
             src={hub.frameUrl}
             title="Antigravity Hub"
             allow="clipboard-read; clipboard-write; microphone"
+            onLoad={syncHeaderInset}
             className="w-full h-full border-0 block bg-white"
           />
         ) : (
-          <div className="h-full w-full flex flex-col">
+          <div className="h-full w-full relative bg-white flex flex-col items-center justify-center p-6 text-center">
             <div
               onMouseDown={onDragMouseDown}
-              className="h-10 w-full shrink-0 select-none cursor-default"
+              className="absolute top-0 inset-x-0 h-10 select-none cursor-default"
             />
-            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
-              {isError ? (
-                <>
-                  <div className="text-sm font-medium text-[#DC2626]">Antigravity Hub 启动失败</div>
-                  <div className="max-w-md text-xs text-[#6B7280] leading-relaxed">
-                    {hub?.error || '未检测到 agy.exe，请先安装并运行 agy login。'}
-                  </div>
-                  <Button
-                    type="primary"
-                    loading={restarting}
-                    icon={!restarting ? <RefreshCw size={13} /> : undefined}
-                    onClick={() => void onRestartHub()}
-                    className="mt-1"
-                  >
-                    重新启动
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Spin />
-                  <div className="text-sm font-medium text-[#1F2329]">正在启动 Antigravity…</div>
-                  <div className="text-xs text-[#6B7280]">启动完成后会自动加载官方工作台</div>
-                </>
-              )}
-            </div>
+            {isError ? (
+              <div className="flex flex-col items-center gap-3">
+                <div className="text-sm font-medium text-[#DC2626]">Antigravity Hub 启动失败</div>
+                <div className="max-w-md text-xs text-[#6B7280] leading-relaxed">
+                  {hub?.error || '未检测到 agy.exe，请先安装并运行 agy login。'}
+                </div>
+                <Button
+                  type="primary"
+                  loading={restarting}
+                  icon={!restarting ? <RefreshCw size={13} /> : undefined}
+                  onClick={() => void onRestartHub()}
+                  className="mt-1"
+                >
+                  重新启动
+                </Button>
+              </div>
+            ) : (
+              <img
+                src="/assets/splash-mark.png"
+                alt="Agy Up"
+                draggable={false}
+                className="w-12 h-12 select-none"
+              />
+            )}
           </div>
         )}
 
@@ -278,7 +306,11 @@ function DesktopShell() {
       </main>
 
       {/* Top-right single-row overlay controls aligned with Antigravity's 40px header */}
-      <div className="fixed top-0 right-0 h-10 pr-1.5 flex items-center gap-0.5 z-50 select-none">
+      <div
+        ref={controlsRef}
+        data-testid="top-controls"
+        className="fixed top-0 right-0 h-10 pr-1.5 flex items-center gap-0.5 z-50 select-none"
+      >
         {updateInfo && (
           <Button
             size="small"
