@@ -119,7 +119,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
   // Compact chooser before first login (or after token expiry)
   if (showChooser) {
     return (
-      <section className="p-4 flex flex-col gap-3 min-w-0 bg-white">
+      <section className="p-3.5 flex flex-col gap-2.5 min-w-0 bg-white">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[13px] font-medium text-[#1F2329]">
             <QrCode size={14} className="text-[#4B5563]" />
@@ -139,10 +139,10 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
         <button
           type="button"
           onClick={() => setChoseLan(true)}
-          className="group w-full text-left rounded-xl border border-[#EAECF0] bg-[#FAFBFD] hover:bg-[#F3F4F6] hover:border-[#D0D5DD] px-3 py-2.5 flex items-center justify-between gap-2.5 transition duration-150 cursor-pointer"
+          className="group w-full text-left rounded-lg border border-[#EAECF0] bg-[#FAFBFD] hover:bg-[#F3F4F6] hover:border-[#D0D5DD] px-3 py-2.5 flex items-center justify-between gap-2.5 transition duration-150 cursor-pointer"
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-8 h-8 rounded-lg bg-white border border-[#EAECF0] flex items-center justify-center text-[#1F2329] shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <span className="w-8 h-8 rounded-md bg-white border border-[#EAECF0] flex items-center justify-center text-[#1F2329] shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
               <Wifi size={15} />
             </span>
             <div className="min-w-0">
@@ -156,9 +156,9 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
           />
         </button>
 
-        <div className="rounded-xl border border-[#EAECF0] bg-[#FAFBFD] p-3 flex flex-col gap-2.5">
+        <div className="rounded-lg border border-[#EAECF0] bg-[#FAFBFD] p-3 flex flex-col gap-2.5">
           <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-lg bg-white border border-[#EAECF0] flex items-center justify-center text-[#1F2329] shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <span className="w-8 h-8 rounded-md bg-white border border-[#EAECF0] flex items-center justify-center text-[#1F2329] shrink-0 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
               <Globe size={15} />
             </span>
             <div className="min-w-0">
@@ -195,43 +195,39 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
   }
 
   return (
-    <section className="p-4 flex flex-col gap-3 min-w-0 bg-white">
+    <section className="p-3.5 flex flex-col gap-2.5 min-w-0 bg-white">
       {/* Header + Animated Segmented LAN/Public Switch + Close */}
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[13px] font-medium text-[#1F2329]">扫码连接</span>
-
-        <div className="flex items-center gap-1.5">
-          <Segmented
-            size="small"
-            value={publicSelected ? 'public' : 'lan'}
-            onChange={val => {
-              if (val === 'lan') void selectLan();
-              else void selectPublic();
-            }}
-            options={[
-              { label: '局域网', value: 'lan' },
-              {
-                label: '公网',
-                value: 'public',
-                disabled: !snapshot || tunnelUnavailable,
-              },
-            ]}
-          />
-          <Button
-            type="text"
-            size="small"
-            shape="circle"
-            aria-label="关闭弹窗"
-            onClick={onClose}
-            className="!text-[#8C94A3]"
-            icon={<X size={13} />}
-          />
-        </div>
+        <Segmented
+          size="small"
+          value={publicSelected ? 'public' : 'lan'}
+          onChange={val => {
+            if (val === 'lan') void selectLan();
+            else void selectPublic();
+          }}
+          options={[
+            { label: '局域网', value: 'lan' },
+            {
+              label: '公网',
+              value: 'public',
+              disabled: !snapshot || tunnelUnavailable,
+            },
+          ]}
+        />
+        <Button
+          type="text"
+          size="small"
+          shape="circle"
+          aria-label="关闭弹窗"
+          onClick={onClose}
+          className="!text-[#8C94A3]"
+          icon={<X size={13} />}
+        />
       </div>
 
       {/* Inline Tunnel Login / Starting States */}
       {wantPublicLogin && !isTunnelActive && (
-        <div className="rounded-xl bg-[#F8F9FB] border border-[#E5E7EB] p-3 flex flex-col gap-2">
+        <div className="rounded-lg bg-[#F8F9FB] border border-[#E5E7EB] p-3 flex flex-col gap-2">
           <div className="text-xs text-[#4B5563]">首次开启公网需授权一次，之后一键直连：</div>
           <div className="grid grid-cols-2 gap-2">
             <Button
@@ -254,7 +250,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
       )}
 
       {isLoggingIn && devtunnelAuth && (
-        <div className="rounded-xl bg-[#F8F9FB] border border-[#E5E7EB] p-3 flex flex-col gap-2">
+        <div className="rounded-lg bg-[#F8F9FB] border border-[#E5E7EB] p-3 flex flex-col gap-2">
           <div className="text-xs text-[#4B5563] leading-snug">
             请在 {devtunnelAuth.provider === 'GitHub' ? 'GitHub' : '微软'} 页面输入验证码完成授权：
           </div>
@@ -292,7 +288,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
       )}
 
       {isStarting && (
-        <div className="rounded-xl bg-[#F8F9FB] border border-[#E5E7EB] px-3 py-2 flex items-center justify-between text-xs text-[#4B5563]">
+        <div className="rounded-lg bg-[#F8F9FB] border border-[#E5E7EB] px-3 py-2 flex items-center justify-between text-xs text-[#4B5563]">
           <span className="inline-flex items-center gap-2">
             <Spin size="small" />
             <span>正在建立公网隧道…</span>
@@ -322,18 +318,18 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
             type="button"
             disabled={!snapshot}
             aria-label="刷新配对码并踢出已连接设备"
-            className="group relative bg-white border border-[#EAECF0] rounded-2xl p-3 transition duration-150 hover:border-[#D0D5DD] hover:shadow-[0_4px_14px_rgba(15,23,42,0.06)] cursor-pointer disabled:cursor-not-allowed"
+            className="group relative bg-white border border-[#EAECF0] rounded-lg p-2 transition duration-150 hover:border-[#D0D5DD] hover:shadow-[0_4px_14px_rgba(15,23,42,0.06)] cursor-pointer disabled:cursor-not-allowed"
           >
             {qrSrc ? (
-              <img src={qrSrc} alt="配对二维码" className="w-[176px] h-[176px] block" />
+              <img src={qrSrc} alt="配对二维码" className="w-[144px] h-[144px] block" />
             ) : (
-              <div className="w-[176px] h-[176px] bg-[#F7F8FA] rounded-xl flex items-center justify-center">
+              <div className="w-[144px] h-[144px] bg-[#F7F8FA] rounded-md flex items-center justify-center">
                 <Spin size="small" />
               </div>
             )}
             {qrSrc && (
-              <span className="pointer-events-none absolute inset-0 rounded-2xl bg-white/90 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition flex flex-col items-center justify-center gap-1.5 text-[#1F2329]">
-                <RefreshCw size={18} className="text-[#1F2329]" />
+              <span className="pointer-events-none absolute inset-0 rounded-lg bg-white/90 backdrop-blur-[2px] opacity-0 group-hover:opacity-100 transition flex flex-col items-center justify-center gap-1 text-[#1F2329]">
+                <RefreshCw size={16} className="text-[#1F2329]" />
                 <span className="text-xs font-medium">点击刷新配对码</span>
                 <span className="text-[11px] text-[#6B7280]">将断开已连接设备</span>
               </span>
@@ -344,7 +340,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
 
       {/* URL & Actions */}
       <div className="flex flex-col gap-2">
-        <div className="rounded-xl bg-[#F7F8FA] border border-[#EAECF0] px-2.5 py-1.5 text-[11px] text-[#5C6472] font-mono break-all select-text">
+        <div className="rounded-md bg-[#F7F8FA] border border-[#EAECF0] px-2.5 py-1.5 text-[11px] text-[#5C6472] font-mono break-all select-text">
           {tunnelState?.pairingUrl ?? '等待生成链接…'}
         </div>
 

@@ -18,9 +18,9 @@ const THEME = {
     colorTextSecondary: '#6B7280',
     colorBorder: '#E5E7EB',
     colorBorderSecondary: '#F0F2F5',
-    borderRadius: 10,
-    borderRadiusLG: 14,
-    borderRadiusSM: 8,
+    borderRadius: 6,
+    borderRadiusLG: 10,
+    borderRadiusSM: 6,
     controlHeight: 32,
     controlHeightSM: 26,
     fontSize: 13,
@@ -286,14 +286,14 @@ function DesktopShell() {
           styles={{
             container: {
               padding: 0,
-              borderRadius: 14,
+              borderRadius: 10,
               border: '1px solid #E5E7EB',
               boxShadow: '0 4px 14px rgba(15, 23, 42, 0.06)',
               overflow: 'hidden',
             },
           }}
           content={
-            <div className="w-[312px]" onMouseDown={event => event.stopPropagation()}>
+            <div className="w-[272px]" onMouseDown={event => event.stopPropagation()}>
               <PairingPanel
                 snapshot={snapshot}
                 flash={flash}
@@ -349,7 +349,7 @@ function DesktopShell() {
       {updateInfo && !updateDismissed && (
         <div
           role="status"
-          className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-3.5 py-2.5 shadow-[0_8px_24px_rgba(15,23,42,0.1)] select-none"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-lg border border-[#E5E7EB] bg-white px-3.5 py-2.5 shadow-[0_8px_24px_rgba(15,23,42,0.1)] select-none"
         >
           <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#1F2329]">
             <ArrowDownToLine size={14} className="text-[#4B5563]" />
