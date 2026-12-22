@@ -424,6 +424,9 @@ impl Tunnel {
     pub fn pairing_url(&self) -> String {
         self.lock().pairing()
     }
+    pub fn is_logging_in(&self) -> bool {
+        self.lock().auth.status == "logging_in"
+    }
     pub fn public_url(&self) -> Option<String> {
         self.lock().public.clone()
     }

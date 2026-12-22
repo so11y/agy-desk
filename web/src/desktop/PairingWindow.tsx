@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { LogicalSize } from '@tauri-apps/api/dpi';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { PairingPanel } from './PairingPanel';
 import type { DesktopSnapshot, PanelProps } from './types';
 
@@ -9,6 +11,7 @@ export function PairingWindow() {
   const [notice, setNotice] = useState('');
   const accepted = useRef<DesktopSnapshot | null>(null);
   const noticeTimerRef = useRef<number | undefined>(undefined);
+  const rootRef = useRef<HTMLDivElement | null>(null);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);
@@ -40,12 +43,38 @@ export function PairingWindow() {
       else fn();
     }).catch(err => { if (active) flash(String(err)); });
 
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void getCurrentWindow().close().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
     return () => {
       active = false;
+      window.removeEventListener('keydown', onKeyDown);
       window.clearTimeout(noticeTimerRef.current);
       unlisten?.();
     };
   }, [applySnapshot, flash]);
+
+  // Fit frameless popover height to its content cleanly
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let last = 0;
+    const sync = () => {
+      const h = Math.max(180, Math.min(540, Math.ceil(el.scrollHeight)));
+      if (h !== last) {
+        last = h;
+        void getCurrentWindow().setSize(new LogicalSize(336, h)).catch(() => {});
+      }
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [snapshot, notice]);
 
   const call: PanelProps['call'] = async (cmd, args, msg) => {
     try {
@@ -58,35 +87,18 @@ export function PairingWindow() {
     }
   };
 
-  return (
-    <div className="flex flex-col h-full bg-[#F6F7F9]">
-      <header className="flex items-center justify-between gap-2 px-4 py-2.5 bg-white border-b border-[#E6E8EE] shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`w-2 h-2 rounded-full shrink-0 ${
-              snapshot?.hub.status === 'running' ? 'bg-[#10B981]' : 'bg-[#CBD5E1]'
-            }`}
-          />
-          <span className="text-sm font-semibold text-[#1F2329]">远程连接</span>
-          <span className="text-xs text-[#8C94A3]">:{snapshot?.tunnel.port ?? 3188}</span>
-        </div>
-        <span
-          title="活跃远程设备数"
-          className="rounded-full bg-[#F4F6F9] border border-[#E6E8EE] px-2 py-0.5 text-xs text-[#5C6472]"
-        >
-          {snapshot?.clients.remote ?? 0} 设备
-        </span>
-      </header>
+  const onClose = () => {
+    void getCurrentWindow().close().catch(() => {});
+  };
 
+  return (
+    <div ref={rootRef} className="w-full bg-white border border-[#E5E7EB] overflow-hidden">
       {notice && (
-        <div className="px-4 py-1.5 bg-[#EFF6FF] border-b border-[#DBEAFE] text-xs text-[#1D4ED8] shrink-0 truncate">
+        <div className="px-3.5 py-1.5 bg-[#EFF6FF] border-b border-[#DBEAFE] text-xs text-[#1D4ED8] truncate">
           {notice}
         </div>
       )}
-
-      <main className="flex-1 overflow-y-auto p-3.5 flex flex-col gap-3">
-        <PairingPanel snapshot={snapshot} flash={flash} call={call} />
-      </main>
+      <PairingPanel snapshot={snapshot} flash={flash} call={call} onClose={onClose} />
     </div>
   );
 }

@@ -9,9 +9,18 @@ const mocks = vi.hoisted(() => ({
   listen: vi.fn(),
   copy: vi.fn(),
   open: vi.fn(),
+  win: {
+    startDragging: vi.fn(async () => {}),
+    minimize: vi.fn(async () => {}),
+    toggleMaximize: vi.fn(async () => {}),
+    isMaximized: vi.fn(async () => false),
+    setSize: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+  },
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }));
+vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => mocks.win }));
 vi.mock('@tauri-apps/plugin-updater', () => ({ check: async () => null }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: vi.fn() }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: mocks.open }));
@@ -22,9 +31,15 @@ beforeEach(() => {
   mocks.listen.mockReset();
   mocks.copy.mockReset();
   mocks.open.mockReset();
+  mocks.win.startDragging.mockClear();
+  mocks.win.minimize.mockClear();
+  mocks.win.toggleMaximize.mockClear();
+  mocks.win.isMaximized.mockClear();
+  mocks.win.setSize.mockClear();
+  mocks.win.close.mockClear();
 });
 
-function snapshot(revision: number): DesktopSnapshot {
+function snapshot(revision: number, loggedIn = true): DesktopSnapshot {
   return {
     instanceId: 'desk',
     revision,
@@ -39,11 +54,17 @@ function snapshot(revision: number): DesktopSnapshot {
       publicUrl: null,
       port: 3188,
       error: null,
+      devtunnelAuth: {
+        status: loggedIn ? 'logged_in' : 'logged_out',
+        loggedIn,
+        provider: loggedIn ? 'GitHub' : null,
+        error: null,
+      },
     },
   };
 }
 
-async function startPairing() {
+async function startPairing(loggedIn = true) {
   const qr: ((src: string) => void)[] = [];
   let publish!: (event: { payload: DesktopSnapshot }) => void;
   let submit!: (next: DesktopSnapshot) => void;
@@ -52,7 +73,7 @@ async function startPairing() {
     return () => {};
   });
   mocks.invoke.mockImplementation((cmd: string) => {
-    if (cmd === 'get_desktop_snapshot') return Promise.resolve(snapshot(2));
+    if (cmd === 'get_desktop_snapshot') return Promise.resolve(snapshot(2, loggedIn));
     if (cmd === 'get_qr_data_url') return new Promise<string>(resolve => qr.push(resolve));
     return new Promise<DesktopSnapshot>(resolve => { submit = resolve; });
   });
@@ -64,57 +85,65 @@ async function startPairing() {
   };
 }
 
-it('toolbar triggers reload, restart_hub, and open_pairing_window', async () => {
+it('toolbar shows single QR button and native-style window controls', async () => {
   mocks.listen.mockImplementation(async () => () => {});
   mocks.invoke.mockImplementation((cmd: string) => {
     if (cmd === 'get_desktop_snapshot') return Promise.resolve(snapshot(2));
-    if (cmd === 'restart_hub') return Promise.resolve(snapshot(3));
     return Promise.resolve(undefined);
   });
   await act(async () => { render(<DesktopApp />); });
-  expect(screen.getByText('已就绪')).toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole('button', { name: '刷新' }));
-  expect(mocks.invoke).toHaveBeenCalledWith('reload_hub');
-
-  await act(async () => {
-    fireEvent.click(screen.getByRole('button', { name: '重启 Hub' }));
-  });
-  expect(mocks.invoke).toHaveBeenCalledWith('restart_hub');
+  expect(screen.getByText('Agy Up')).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
   expect(mocks.invoke).toHaveBeenCalledWith('open_pairing_window');
+
+  fireEvent.click(screen.getByRole('button', { name: '最小化' }));
+  expect(mocks.win.minimize).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: '最大化' }));
+  expect(mocks.win.toggleMaximize).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: '关闭窗口' }));
+  expect(mocks.win.close).toHaveBeenCalledTimes(1);
+});
+
+it('shows tooltip chooser when not logged in and reveals QR after choosing LAN', async () => {
+  const { qr } = await startPairing(false);
+  expect(screen.getByText('局域网扫码')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '微软登录' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'GitHub 登录' })).toBeInTheDocument();
+  expect(qr).toHaveLength(0);
+
+  await act(async () => {
+    fireEvent.click(screen.getByText('局域网扫码'));
+  });
+  expect(qr).toHaveLength(1);
+  expect(screen.getByText('url2')).toBeInTheDocument();
 });
 
 it('ignores obsolete snapshots and late QR responses and hides the previous code immediately', async () => {
-  const { qr, send } = await startPairing();
-  send(snapshot(1));
+  const { qr, send } = await startPairing(true);
+  send(snapshot(1, true));
   expect(screen.getByText('url2')).toBeInTheDocument();
   expect(qr).toHaveLength(1);
-  send(snapshot(3));
+  send(snapshot(3, true));
   await act(async () => qr[1]('new'));
   await act(async () => qr[0]('old'));
   expect(screen.getByAltText('配对二维码')).toHaveAttribute('src', 'new');
-  send(snapshot(4));
+  send(snapshot(4, true));
   expect(screen.queryByAltText('配对二维码')).toBeNull();
 });
 
-it('confirms QR rotation and switches to public tunnel in pairing window', async () => {
-  const { finish } = await startPairing();
+it('confirms QR rotation and reports failed device code copy independently', async () => {
+  const { send, finish } = await startPairing(true);
   fireEvent.click(screen.getByRole('button', { name: '刷新配对码并踢出已连接设备' }));
-  fireEvent.click(screen.getByRole('button', { name: '确认刷新' }));
+  fireEvent.click(screen.getByRole('button', { name: '确认' }));
   expect(mocks.invoke).toHaveBeenCalledWith('rotate_pairing', undefined);
-  await finish(snapshot(3));
-  fireEvent.click(screen.getByRole('button', { name: '公网' }));
-  expect(screen.getByRole('button', { name: '微软登录' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'GitHub 登录' })).toBeInTheDocument();
-});
+  await finish(snapshot(3, true));
 
-it('reports failed device code copy independently from opening the login page', async () => {
-  const { send } = await startPairing();
   mocks.copy.mockRejectedValueOnce(new Error('denied'));
   mocks.open.mockResolvedValueOnce(undefined);
-  const s = snapshot(3);
+  const s = snapshot(4, false);
   s.tunnel.devtunnelAuth = {
     status: 'logging_in',
     provider: 'GitHub',

@@ -25,7 +25,7 @@ use tauri::{
 use tokio::sync::watch;
 use tunnel::Tunnel;
 
-const TOOLBAR_HEIGHT: f64 = 40.0;
+const TOOLBAR_HEIGHT: f64 = 36.0;
 const CLIENT_TTL: Duration = Duration::from_secs(300);
 
 type Changes = watch::Sender<&'static str>;
@@ -110,6 +110,7 @@ struct AppState {
     revision: Mutex<u64>,
     http_clients: Mutex<HashMap<IpAddr, Instant>>,
     ws_clients: Mutex<HashMap<IpAddr, usize>>,
+    pairing_closed_at: Mutex<Option<Instant>>,
     changes: Changes,
     shutdown: watch::Sender<bool>,
 }
@@ -134,6 +135,7 @@ impl AppState {
             revision: Mutex::new(0),
             http_clients: Mutex::new(HashMap::new()),
             ws_clients: Mutex::new(HashMap::new()),
+            pairing_closed_at: Mutex::new(None),
             changes,
             shutdown: watch::channel(false).0,
         }))
@@ -299,22 +301,49 @@ fn reload_hub(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
     Ok(())
 }
 #[tauri::command]
-fn open_pairing_window(app: AppHandle) -> CommandResult<()> {
+fn open_pairing_window(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
     if let Some(win) = app.get_webview_window("pairing") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = win.set_focus();
+        let _ = win.close();
         return Ok(());
     }
-    WebviewWindowBuilder::new(&app, "pairing", WebviewUrl::App("pairing.html".into()))
-        .title("Agy Up · 扫码连接")
-        .inner_size(396.0, 460.0)
-        .min_inner_size(360.0, 440.0)
-        .resizable(true)
-        .center()
-        .background_color(tauri::window::Color(0xF6, 0xF7, 0xF9, 0xFF))
-        .build()
-        .map_err(|e| e.to_string())?;
+    if let Some(closed_at) = *state.pairing_closed_at.lock().unwrap() {
+        if closed_at.elapsed() < Duration::from_millis(250) {
+            return Ok(());
+        }
+    }
+    let pop_w = 336.0;
+    let pop_h = 240.0;
+    let mut builder =
+        WebviewWindowBuilder::new(&app, "pairing", WebviewUrl::App("pairing.html".into()))
+            .title("扫码连接")
+            .inner_size(pop_w, pop_h)
+            .decorations(false)
+            .shadow(true)
+            .resizable(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .background_color(tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF));
+
+    if let Some(main_win) = app.get_window("main") {
+        if let (Ok(pos), Ok(size)) = (main_win.outer_position(), main_win.outer_size()) {
+            let scale = main_win.scale_factor().unwrap_or(1.0);
+            let x = (pos.x as f64 / scale) + (size.width as f64 / scale) - pop_w - 16.0;
+            let y = (pos.y as f64 / scale) + TOOLBAR_HEIGHT + 6.0;
+            builder = builder.position(x.max(8.0), y.max(8.0));
+        }
+    }
+
+    let win = builder.build().map_err(|e| e.to_string())?;
+    let win_ref = win.clone();
+    let state_ref = state.inner().clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::Focused(false) = event {
+            if !state_ref.tunnel.is_logging_in() {
+                *state_ref.pairing_closed_at.lock().unwrap() = Some(Instant::now());
+                let _ = win_ref.close();
+            }
+        }
+    });
     Ok(())
 }
 #[tauri::command]
@@ -389,9 +418,11 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         .title("Agy Up")
         .inner_size(1280.0, 820.0)
         .min_inner_size(900.0, 600.0)
+        .decorations(false)
+        .shadow(true)
         .resizable(true)
         .center()
-        .background_color(tauri::window::Color(0xF6, 0xF7, 0xF9, 0xFF))
+        .background_color(tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF))
         .build()?;
 
     let size = main_win.inner_size()?;
