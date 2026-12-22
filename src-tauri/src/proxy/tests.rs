@@ -122,7 +122,13 @@ async fn spawn_mock_hub() -> u16 {
                 })
             }),
         )
-        .fallback(|| async { (StatusCode::OK, "<html>hub-ok</html>") });
+        .fallback(|| async {
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                "<html><script>window.__APP_CONFIG__={\"csrfToken\":\"\"};</script>hub-ok</html>",
+            )
+        });
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -213,7 +219,7 @@ async fn pairing_gate_and_host_origin_checks() {
     let resp = send_raw(port, unauth_api).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
-    // 4. QR landing GET /?token=<valid> sets HttpOnly cookie and redirects to /
+    // 4. QR landing GET /?token=<valid> sets HttpOnly cookie + csrfToken and redirects to /
     let qr_req = axum::http::Request::builder()
         .method(Method::GET)
         .uri(format!("{base}/?token={token}"))
@@ -226,13 +232,18 @@ async fn pairing_gate_and_host_origin_checks() {
         resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
         Some("/")
     );
-    let set_cookie = resp
+    let cookies: Vec<_> = resp
         .headers()
-        .get(SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap();
-    assert!(set_cookie.starts_with(&format!("agy_up_token={token};")));
-    assert!(set_cookie.contains("HttpOnly"));
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(cookies
+        .iter()
+        .any(|c| c.starts_with(&format!("agy_up_token={token};")) && c.contains("HttpOnly")));
+    assert!(cookies
+        .iter()
+        .any(|c| c.starts_with("csrfToken=mock-csrf-token;")));
 
     // 5. POST /__agy_up/pair rejects missing Origin, accepts valid Origin + token
     let post_no_origin = axum::http::Request::builder()
@@ -261,7 +272,7 @@ async fn pairing_gate_and_host_origin_checks() {
 }
 
 #[tokio::test]
-async fn proxies_http_headers_streaming_redirects_and_strips_gateway_cookie() {
+async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     let hub_port = spawn_mock_hub().await;
     let (_dir, state, port, token) = spawn_proxy(Some(hub_port)).await;
     let lan_ip = Ipv4Addr::new(192, 168, 50, 10);
@@ -333,6 +344,54 @@ async fn proxies_http_headers_streaming_redirects_and_strips_gateway_cookie() {
         .unwrap();
     assert_eq!(&body[..], b"chunk-1\nchunk-2\n");
 
+    // HTML proxy injects hub csrfToken into __APP_CONFIG__ and Set-Cookie
+    let html_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri(format!("{base}/"))
+        .header(HOST, &lan_host)
+        .header(COOKIE, format!("agy_up_token={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = send_raw(port, html_req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let cookies: Vec<_> = resp
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert!(cookies
+        .iter()
+        .any(|c| c.starts_with("csrfToken=mock-csrf-token;")));
+    let html = String::from_utf8(
+        axum::body::to_bytes(Body::new(resp.into_body()), 64 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(html.contains("\"csrfToken\":\"mock-csrf-token\""));
+
+    // Desktop loopback bootstrap sets desktop cookie and survives pairing rotation
+    let desk_req = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri(format!("{base}/?desktop={}", state.desktop_token))
+        .header(HOST, format!("127.0.0.1:{port}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = send_raw(port, desk_req).await;
+    assert_eq!(resp.status(), StatusCode::FOUND);
+    state.rotate().unwrap();
+    let desk_after_rotate = axum::http::Request::builder()
+        .method(Method::GET)
+        .uri(format!("{base}/"))
+        .header(HOST, format!("127.0.0.1:{port}"))
+        .header(COOKIE, format!("agy_up_desktop={}", state.desktop_token))
+        .body(Body::empty())
+        .unwrap();
+    let resp = send_raw(port, desk_after_rotate).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
     state.stop();
 }
 
@@ -354,18 +413,15 @@ async fn proxies_websocket_and_kicks_on_pairing_rotation() {
     );
 
     let (mut ws, _) = connect_async(req).await.unwrap();
-    // First message confirms gateway cookie was stripped before upstream WS
     let first = ws.next().await.unwrap().unwrap();
     assert_eq!(first, tungstenite::Message::Text("cookie:keep=1".into()));
 
-    // Bidirectional echo
     ws.send(tungstenite::Message::Text("ping-hub".into()))
         .await
         .unwrap();
     let reply = ws.next().await.unwrap().unwrap();
     assert_eq!(reply, tungstenite::Message::Text("echo:ping-hub".into()));
 
-    // Rotating pairing token kicks live WebSocket with Close 4001
     state.rotate().unwrap();
     let kicked = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
         .await
@@ -387,10 +443,8 @@ fn tracks_and_resets_remote_clients() {
     let dir = fixture();
     let state = AppState::new(3188, dir.path().to_path_buf(), dir.path().to_path_buf()).unwrap();
     assert_eq!(state.remote_count(), 0);
-    // Loopback is ignored
     state.record_client(IpAddr::V4(Ipv4Addr::LOCALHOST));
     assert_eq!(state.remote_count(), 0);
-    // Remote peer is counted once
     let phone = SocketAddr::from(([192, 168, 1, 88], 55555)).ip();
     state.record_client(phone);
     assert_eq!(state.remote_count(), 1);

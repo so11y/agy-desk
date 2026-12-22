@@ -92,10 +92,11 @@ fn decode(s: &str) -> Option<String> {
         .map(|s| s.into_owned())
 }
 
-fn cookie_token(headers: &HeaderMap) -> Option<String> {
+fn cookie_value(headers: &HeaderMap, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
     header(headers, "cookie")
         .split(';')
-        .find_map(|part| part.trim().strip_prefix("agy_up_token="))
+        .find_map(|part| part.trim().strip_prefix(&prefix))
         .and_then(decode)
 }
 
@@ -107,7 +108,11 @@ fn strip_gateway_cookie(headers: &HeaderMap) -> Option<String> {
     let kept: Vec<_> = raw
         .split(';')
         .map(str::trim)
-        .filter(|part| !part.is_empty() && !part.starts_with("agy_up_token="))
+        .filter(|part| {
+            !part.is_empty()
+                && !part.starts_with("agy_up_token=")
+                && !part.starts_with("agy_up_desktop=")
+        })
         .collect();
     (!kept.is_empty()).then(|| kept.join("; "))
 }
@@ -149,12 +154,14 @@ struct Context {
     peer: IpAddr,
     version: u64,
     authenticated: bool,
+    is_desktop: bool,
+    local_loopback: bool,
     secure: bool,
 }
 
 impl Context {
     fn check(&self, state: &AppState) -> Result<()> {
-        if self.version != state.tunnel.version() {
+        if !self.is_desktop && self.version != state.tunnel.version() {
             return Err(Error::new(401, "配对码已刷新"));
         }
         if *state.shutdown.borrow() {
@@ -166,6 +173,17 @@ impl Context {
     fn cookie(&self, token: &str) -> String {
         format!(
             "agy_up_token={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax{}",
+            if self.secure { "; Secure" } else { "" }
+        )
+    }
+
+    fn desktop_cookie(&self, token: &str) -> String {
+        format!("agy_up_desktop={token}; Path=/; HttpOnly; SameSite=Lax")
+    }
+
+    fn hub_csrf_cookie(&self, csrf: &str) -> String {
+        format!(
+            "csrfToken={csrf}; Path=/; SameSite=Lax{}",
             if self.secure { "; Secure" } else { "" }
         )
     }
@@ -222,11 +240,18 @@ impl Context {
                 return Err(Error::new(403, "来源不受信任"));
             }
         }
+        let local_loopback = local && peer.is_loopback();
+        let desktop_auth = local_loopback
+            && cookie_value(headers, "agy_up_desktop")
+                .as_deref()
+                .is_some_and(|t| state.verify_desktop_token(t));
         let bearer = header(headers, "authorization")
             .strip_prefix("Bearer ")
             .map(str::trim)
             .filter(|t| !t.is_empty());
-        let candidate = bearer.map(str::to_owned).or_else(|| cookie_token(headers));
+        let candidate = bearer
+            .map(str::to_owned)
+            .or_else(|| cookie_value(headers, "agy_up_token"));
         let version = candidate
             .as_deref()
             .and_then(|token| state.tunnel.verify_token(token));
@@ -240,7 +265,9 @@ impl Context {
         let ctx = Self {
             peer,
             version: version.unwrap_or_else(|| state.tunnel.version()),
-            authenticated: version.is_some(),
+            authenticated: desktop_auth || version.is_some(),
+            is_desktop: desktop_auth,
+            local_loopback,
             secure: header(headers, "x-forwarded-proto") == "https" || public_host,
         };
         ctx.check(state)?;
@@ -275,9 +302,9 @@ fn wants_html(method: &Method, path: &str, headers: &HeaderMap) -> bool {
             || header(headers, "sec-fetch-mode") == "navigate")
 }
 
-fn query_token(uri: &Uri) -> Option<String> {
+fn query_param(uri: &Uri, key: &str) -> Option<String> {
     url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
-        .find(|(k, _)| k == "token")
+        .find(|(k, _)| k == key)
         .map(|(_, v)| v.into_owned())
 }
 
@@ -354,11 +381,35 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
         return Ok(response);
     }
 
-    // 3. QR link landing: GET /?token=<valid> -> set HttpOnly cookie and redirect to /
+    // 3. Desktop loopback bootstrap: GET /?desktop=<desktop_token>
+    if method == Method::GET && path == "/" && ctx.local_loopback {
+        if let Some(desktop) = query_param(req.uri(), "desktop") {
+            if state.verify_desktop_token(&desktop) {
+                let mut resp = (
+                    StatusCode::FOUND,
+                    [
+                        (LOCATION, "/".to_owned()),
+                        (CACHE_CONTROL, "no-store".into()),
+                        (REFERRER_POLICY, "no-referrer".into()),
+                        (SET_COOKIE, ctx.desktop_cookie(&desktop)),
+                    ],
+                )
+                    .into_response();
+                if let Some((_, Some(csrf))) = state.hub.target() {
+                    if let Ok(val) = HeaderValue::from_str(&ctx.hub_csrf_cookie(&csrf)) {
+                        resp.headers_mut().append(SET_COOKIE, val);
+                    }
+                }
+                return Ok(resp);
+            }
+        }
+    }
+
+    // 4. QR link landing: GET /?token=<valid> -> set HttpOnly cookie and redirect to /
     if method == Method::GET && path == "/" {
-        if let Some(token) = query_token(req.uri()) {
+        if let Some(token) = query_param(req.uri(), "token") {
             if state.tunnel.verify_token(&token).is_some() {
-                return Ok((
+                let mut resp = (
                     StatusCode::FOUND,
                     [
                         (LOCATION, "/".to_owned()),
@@ -367,12 +418,18 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
                         (SET_COOKIE, ctx.cookie(&token)),
                     ],
                 )
-                    .into_response());
+                    .into_response();
+                if let Some((_, Some(csrf))) = state.hub.target() {
+                    if let Ok(val) = HeaderValue::from_str(&ctx.hub_csrf_cookie(&csrf)) {
+                        resp.headers_mut().append(SET_COOKIE, val);
+                    }
+                }
+                return Ok(resp);
             }
         }
     }
 
-    // 4. Require authentication for everything forwarded to agy --hub
+    // 5. Require authentication for everything forwarded to agy --hub
     if !ctx.authenticated {
         if wants_html(&method, &path, req.headers()) {
             if let Some(mut resp) = pair_asset_response(&state, "/__agy_up/pair") {
@@ -386,25 +443,32 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
     // Record authenticated remote client activity
     state.record_client(ctx.peer);
 
-    let Some(hub_port) = state.hub.port() else {
+    let Some((hub_port, hub_csrf)) = state.hub.target() else {
         return Err(Error::new(
             503,
             "Antigravity Hub 正在启动或未运行，请稍候重试",
         ));
     };
 
-    // 5. WebSocket upgrade proxy
+    // 6. WebSocket upgrade proxy
     if method == Method::GET && is_websocket_upgrade(req.headers()) {
-        return proxy_websocket(state, req, ctx.version, ctx.peer, hub_port).await;
+        return proxy_websocket(state, req, ctx.version, ctx.is_desktop, ctx.peer, hub_port).await;
     }
 
-    // 6. Standard + streaming HTTP proxy to 127.0.0.1:<hub_port>
-    proxy_http(&state, req, hub_port).await
+    // 7. Standard + streaming HTTP proxy to 127.0.0.1:<hub_port>
+    proxy_http(&state, &ctx, req, hub_port, hub_csrf.as_deref()).await
 }
 
-async fn proxy_http(state: &AppState, req: Request, hub_port: u16) -> Result<Response> {
+async fn proxy_http(
+    state: &AppState,
+    ctx: &Context,
+    req: Request,
+    hub_port: u16,
+    hub_csrf: Option<&str>,
+) -> Result<Response> {
     let hub_host = format!("127.0.0.1:{hub_port}");
     let hub_origin = format!("http://{hub_host}");
+    let req_path = req.uri().path().to_owned();
     let pq = req
         .uri()
         .path_and_query()
@@ -415,6 +479,8 @@ async fn proxy_http(state: &AppState, req: Request, hub_port: u16) -> Result<Res
         .map_err(|_| Error::bad("无效的转发路径"))?;
 
     let (parts, body) = req.into_parts();
+    let is_html_nav = parts.method == Method::GET
+        && (req_path == "/" || header(&parts.headers, "accept").contains("text/html"));
     let conn_tokens = connection_header_tokens(&parts.headers);
     let mut out_req = axum::http::Request::builder()
         .method(parts.method)
@@ -428,6 +494,7 @@ async fn proxy_http(state: &AppState, req: Request, hub_port: u16) -> Result<Res
             || *name == REFERER
             || *name == COOKIE
             || *name == AUTHORIZATION
+            || (is_html_nav && hub_csrf.is_some() && *name == ACCEPT_ENCODING)
         {
             continue;
         }
@@ -461,11 +528,20 @@ async fn proxy_http(state: &AppState, req: Request, hub_port: u16) -> Result<Res
         .map_err(|e| Error::new(502, format!("连接本地 Antigravity Hub 失败：{e}")))?;
 
     let (resp_parts, resp_body) = upstream_resp.into_parts();
+    let is_plain_html = resp_parts.status == StatusCode::OK
+        && !resp_parts.headers.contains_key(CONTENT_ENCODING)
+        && header(&resp_parts.headers, "content-type")
+            .to_ascii_lowercase()
+            .starts_with("text/html");
+    let inject_csrf = is_plain_html.then_some(hub_csrf).flatten();
+
     let resp_conn_tokens = connection_header_tokens(&resp_parts.headers);
     let mut builder = Response::builder().status(resp_parts.status);
     let headers = builder.headers_mut().unwrap();
     for (name, value) in &resp_parts.headers {
-        if is_hop_by_hop(name, &resp_conn_tokens) {
+        if is_hop_by_hop(name, &resp_conn_tokens)
+            || (inject_csrf.is_some() && *name == CONTENT_LENGTH)
+        {
             continue;
         }
         if *name == LOCATION {
@@ -488,6 +564,27 @@ async fn proxy_http(state: &AppState, req: Request, hub_port: u16) -> Result<Res
         }
         headers.append(name.clone(), value.clone());
     }
+
+    if let Some(csrf) = inject_csrf {
+        if let Ok(v) = HeaderValue::from_str(&ctx.hub_csrf_cookie(csrf)) {
+            headers.append(SET_COOKIE, v);
+        }
+        let raw_bytes = axum::body::to_bytes(Body::new(resp_body), 2 * 1024 * 1024)
+            .await
+            .map_err(|e| Error::new(502, format!("读取 Hub 页面失败：{e}")))?;
+        let body = if let Ok(html) = String::from_utf8(raw_bytes.to_vec()) {
+            let escaped = serde_json::to_string(csrf).unwrap_or_else(|_| "\"\"".into());
+            let patched =
+                html.replacen("\"csrfToken\":\"\"", &format!("\"csrfToken\":{escaped}"), 1);
+            Body::from(patched)
+        } else {
+            Body::from(raw_bytes)
+        };
+        return builder
+            .body(body)
+            .map_err(|_| Error::new(500, "构造转发响应失败"));
+    }
+
     builder
         .body(Body::new(resp_body))
         .map_err(|_| Error::new(500, "构造转发响应失败"))
@@ -497,6 +594,7 @@ async fn proxy_websocket(
     state: Arc<AppState>,
     req: Request,
     version: u64,
+    is_desktop: bool,
     peer: IpAddr,
     hub_port: u16,
 ) -> Result<Response> {
@@ -555,7 +653,9 @@ async fn proxy_websocket(
         .await
         .map_err(|e| Error::new(502, format!("连接本地 Hub WebSocket 失败：{e}")))?;
 
-    Ok(ws.on_upgrade(move |client_ws| bridge_ws(state, client_ws, upstream, version, peer)))
+    Ok(ws.on_upgrade(move |client_ws| {
+        bridge_ws(state, client_ws, upstream, version, is_desktop, peer)
+    }))
 }
 
 fn to_tungstenite(msg: Message) -> Option<tungstenite::Message> {
@@ -594,6 +694,7 @@ async fn bridge_ws(
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
     >,
     version: u64,
+    is_desktop: bool,
     peer: IpAddr,
 ) {
     let _guard = state.track_ws(peer);
@@ -603,7 +704,7 @@ async fn bridge_ws(
     let (mut u_tx, mut u_rx) = upstream_ws.split();
 
     loop {
-        if *rotation.borrow() != version {
+        if !is_desktop && *rotation.borrow() != version {
             let _ = c_tx
                 .send(Message::Close(Some(CloseFrame {
                     code: 4001,
@@ -617,7 +718,7 @@ async fn bridge_ws(
             break;
         }
         tokio::select! {
-            _ = rotation.changed() => {
+            _ = rotation.changed(), if !is_desktop => {
                 if *rotation.borrow() != version {
                     let _ = c_tx.send(Message::Close(Some(CloseFrame {
                         code: 4001,

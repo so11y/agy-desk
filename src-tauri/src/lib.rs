@@ -17,6 +17,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+use subtle::ConstantTimeEq;
 use tauri::{
     webview::WebviewBuilder, window::WindowBuilder, AppHandle, Emitter, Manager, PhysicalPosition,
     PhysicalSize, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -105,6 +106,7 @@ struct AppState {
     proxy_client: proxy::HttpClient,
     ips: Mutex<Vec<Ipv4Addr>>,
     instance: String,
+    desktop_token: String,
     revision: Mutex<u64>,
     http_clients: Mutex<HashMap<IpAddr, Instant>>,
     ws_clients: Mutex<HashMap<IpAddr, usize>>,
@@ -128,12 +130,24 @@ impl AppState {
             proxy_client: proxy::client(),
             ips: Mutex::new(tunnel::interfaces()),
             instance: id(),
+            desktop_token: id(),
             revision: Mutex::new(0),
             http_clients: Mutex::new(HashMap::new()),
             ws_clients: Mutex::new(HashMap::new()),
             changes,
             shutdown: watch::channel(false).0,
         }))
+    }
+
+    fn verify_desktop_token(&self, token: &str) -> bool {
+        self.desktop_token.as_bytes().ct_eq(token.as_bytes()).into()
+    }
+
+    fn desktop_hub_url(&self) -> String {
+        format!(
+            "http://127.0.0.1:{}/?desktop={}",
+            self.port, self.desktop_token
+        )
     }
 
     fn discover(&self, refresh: bool) -> Discovery {
@@ -275,8 +289,9 @@ async fn restart_hub(state: Desktop<'_>) -> CommandResult {
 }
 #[tauri::command]
 fn reload_hub(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
-    if let (Some(port), Some(wv)) = (state.hub.port(), app.get_webview("hub")) {
-        let url = format!("http://127.0.0.1:{port}/")
+    if let (Some(_), Some(wv)) = (state.hub.target(), app.get_webview("hub")) {
+        let url = state
+            .desktop_hub_url()
             .parse()
             .map_err(|e: url::ParseError| e.to_string())?;
         wv.navigate(url).map_err(|e| e.to_string())?;
@@ -416,12 +431,13 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     });
 
     let handle_for_events = app.handle().clone();
+    let desktop_hub_url = state.desktop_hub_url();
     let mut navigated_url: Option<String> = None;
     tauri::async_runtime::spawn(state.clone().events(move |snapshot| {
         if let Some(url_str) = snapshot["hub"]["url"].as_str() {
             if navigated_url.as_deref() != Some(url_str) {
                 if let (Ok(parsed), Some(wv)) = (
-                    url_str.parse::<url::Url>(),
+                    desktop_hub_url.parse::<url::Url>(),
                     handle_for_events.get_webview("hub"),
                 ) {
                     if wv.navigate(parsed).is_ok() {

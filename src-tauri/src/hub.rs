@@ -23,6 +23,7 @@ pub struct HubProcess {
 struct Inner {
     status: &'static str,
     port: Option<u16>,
+    csrf_token: Option<String>,
     error: Option<String>,
     generation: u64,
     stop: watch::Sender<bool>,
@@ -35,6 +36,36 @@ fn free_loopback_port() -> Result<u16> {
         .local_addr()
         .map_err(|e| Error::new(500, format!("无法获取本地端口：{e}")))?
         .port())
+}
+
+fn discovery_file(port: u16) -> Option<PathBuf> {
+    dirs::home_dir().map(|home| {
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join("daemon")
+            .join(format!("hub_{port}.json"))
+    })
+}
+
+fn read_hub_csrf_token(port: u16, expected_pid: Option<u32>) -> Option<String> {
+    let path = discovery_file(port)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let data: Value = serde_json::from_str(&raw).ok()?;
+    if data["httpPort"].as_u64() != Some(u64::from(port)) {
+        return None;
+    }
+    if let Some(pid) = expected_pid {
+        if let Some(file_pid) = data["pid"].as_u64() {
+            if file_pid != u64::from(pid) {
+                return None;
+            }
+        }
+    }
+    data["csrfToken"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 async fn probe_ready(port: u16) -> bool {
@@ -79,6 +110,7 @@ impl HubProcess {
             inner: Arc::new(Mutex::new(Inner {
                 status: "stopped",
                 port: None,
+                csrf_token: None,
                 error: None,
                 generation: 0,
                 stop: watch::channel(false).0,
@@ -94,9 +126,12 @@ impl HubProcess {
         self.changes.send_replace("hub");
     }
 
-    pub fn port(&self) -> Option<u16> {
+    pub fn target(&self) -> Option<(u16, Option<String>)> {
         let s = self.lock();
-        (s.status == "running").then_some(s.port).flatten()
+        (s.status == "running")
+            .then_some(s.port)
+            .flatten()
+            .map(|p| (p, s.csrf_token.clone()))
     }
 
     pub fn snapshot(&self) -> Value {
@@ -117,6 +152,7 @@ impl HubProcess {
     pub(crate) fn set_mock_port(&self, port: Option<u16>) {
         let mut s = self.lock();
         s.port = port;
+        s.csrf_token = port.map(|_| "mock-csrf-token".into());
         s.status = if port.is_some() { "running" } else { "stopped" };
         s.error = None;
     }
@@ -128,6 +164,7 @@ impl HubProcess {
         s.stop = watch::channel(false).0;
         s.status = "stopped";
         s.port = None;
+        s.csrf_token = None;
         s.error = None;
         drop(s);
         self.notify();
@@ -139,12 +176,16 @@ impl HubProcess {
             let mut s = self.lock();
             s.status = "error";
             s.port = None;
+            s.csrf_token = None;
             s.error = Some(msg.into());
             drop(s);
             self.notify();
             Error::bad(msg)
         })?;
         let port = free_loopback_port()?;
+        if let Some(stale) = discovery_file(port) {
+            let _ = std::fs::remove_file(stale);
+        }
         let port_str = port.to_string();
         let (mut child, job) = ChildJob::spawn(&path, &["--hub", "--hub-port", &port_str], None)
             .map_err(|e| {
@@ -152,11 +193,13 @@ impl HubProcess {
                 let mut s = self.lock();
                 s.status = "error";
                 s.port = None;
+                s.csrf_token = None;
                 s.error = Some(msg.clone());
                 drop(s);
                 self.notify();
                 Error::new(500, msg)
             })?;
+        let child_pid = child.id();
 
         let (generation, mut stop) = {
             let mut s = self.lock();
@@ -165,6 +208,7 @@ impl HubProcess {
             s.stop = watch::channel(false).0;
             s.status = "starting";
             s.port = Some(port);
+            s.csrf_token = None;
             s.error = None;
             (s.generation, s.stop.subscribe())
         };
@@ -202,25 +246,32 @@ impl HubProcess {
             let readiness = hub.clone();
             let mut ready_stop = stop.clone();
             let probe = tokio::spawn(async move {
+                let mut http_ready = false;
                 for _ in 0..120 {
                     if *ready_stop.borrow() {
                         return;
                     }
-                    if probe_ready(port).await {
-                        let changed = {
-                            let mut s = readiness.lock();
-                            if s.generation == generation && s.status == "starting" {
-                                s.status = "running";
-                                s.error = None;
-                                true
-                            } else {
-                                false
+                    if !http_ready {
+                        http_ready = probe_ready(port).await;
+                    }
+                    if http_ready {
+                        if let Some(csrf) = read_hub_csrf_token(port, child_pid) {
+                            let changed = {
+                                let mut s = readiness.lock();
+                                if s.generation == generation && s.status == "starting" {
+                                    s.status = "running";
+                                    s.csrf_token = Some(csrf);
+                                    s.error = None;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if changed {
+                                readiness.notify();
                             }
-                        };
-                        if changed {
-                            readiness.notify();
+                            return;
                         }
-                        return;
                     }
                     tokio::select! {
                         _ = ready_stop.changed() => return,
@@ -231,6 +282,7 @@ impl HubProcess {
                     let mut s = readiness.lock();
                     if s.generation == generation && s.status == "starting" {
                         s.status = "error";
+                        s.csrf_token = None;
                         s.error = Some(
                             "agy --hub 启动超时，请确认已运行 agy login 且版本 >= 1.6.1".into(),
                         );
@@ -266,6 +318,7 @@ impl HubProcess {
                 if s.generation == generation {
                     s.status = "error";
                     s.port = None;
+                    s.csrf_token = None;
                     s.error = Some(msg);
                     true
                 } else {
