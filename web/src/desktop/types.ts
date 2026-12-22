@@ -1,12 +1,11 @@
-export interface HubState {
+interface HubState {
   status: 'stopped' | 'starting' | 'running' | 'error';
-  port: number | null;
   url: string | null;
   frameUrl: string | null;
   error: string | null;
 }
 
-export interface DesktopDevtunnelAuth {
+interface DesktopDevtunnelAuth {
   status: 'unknown' | 'checking' | 'logged_out' | 'logging_in' | 'logged_in' | 'error';
   loggedIn: boolean;
   provider: string | null;
@@ -22,13 +21,11 @@ export interface DesktopSnapshot {
   devtunnelAvailable: boolean;
   hub: HubState;
   tunnel: {
-    port: number;
     mode: string;
     status: string;
-    publicUrl: string | null;
     pairingUrl: string;
     error: string | null;
-    devtunnelAuth?: DesktopDevtunnelAuth;
+    devtunnelAuth: DesktopDevtunnelAuth;
   };
   clients: {
     remote: number;
@@ -42,5 +39,5 @@ export interface PanelProps {
     cmd: string,
     args?: Record<string, unknown>,
     notice?: string,
-  ) => Promise<DesktopSnapshot | undefined>;
+  ) => Promise<void>;
 }

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn pairing_token_rotation_is_persistent_and_atomic() {
     let tmp = crate::fixture();
-    let t = Tunnel::new(3188, tmp.path().into()).unwrap();
+    let t = Tunnel::new(3188, tmp.path().into(), Ipv4Addr::LOCALHOST).unwrap();
     let pair = tmp.path().join(PAIRING);
     let first = storage::read_json(&pair).unwrap().unwrap()["token"]
         .as_str()
@@ -22,7 +22,7 @@ fn pairing_token_rotation_is_persistent_and_atomic() {
         .to_owned();
     assert_eq!(t.verify_token(&fresh), Some(2));
     assert_eq!(
-        Tunnel::new(3188, tmp.path().into())
+        Tunnel::new(3188, tmp.path().into(), Ipv4Addr::LOCALHOST)
             .unwrap()
             .verify_token(&fresh),
         Some(1)
@@ -37,9 +37,10 @@ fn pairing_token_rotation_is_persistent_and_atomic() {
 #[test]
 fn native_qr_and_lan_urls() {
     let tmp = crate::fixture();
-    let t = Tunnel::new(3188, tmp.path().into()).unwrap();
+    let t = Tunnel::new(3188, tmp.path().into(), Ipv4Addr::LOCALHOST).unwrap();
+    assert!(t.pairing_url().starts_with("http://127.0.0.1:3188/?token="));
     t.set_ip(Ipv4Addr::new(192, 168, 0, 3));
-    let s = t.snapshot(true);
+    let s = t.snapshot();
     assert!(s["pairingUrl"]
         .as_str()
         .unwrap()
@@ -129,12 +130,12 @@ fn authentication_and_expired_tokens() {
 #[tokio::test]
 async fn cancel_during_discovery_supersedes_start_and_passive_probe() {
     let dir = crate::fixture();
-    let t = Tunnel::new(3188, dir.path().into()).unwrap();
+    let t = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
     t.lock().auth = Auth::new("checking");
     let err = t
         .start_devtunnel(
             || {
-                let snap = t.snapshot(true);
+                let snap = t.snapshot();
                 assert_eq!(snap["mode"], "devtunnel");
                 assert_eq!(snap["status"], "starting");
                 assert!(t.current(0).is_err());
@@ -146,7 +147,7 @@ async fn cancel_during_discovery_supersedes_start_and_passive_probe() {
         .await
         .unwrap_err();
     assert_eq!(err.message, CANCELLED);
-    let snap = t.snapshot(true);
+    let snap = t.snapshot();
     assert_eq!(snap["mode"], "lan");
     assert_eq!(snap["status"], "idle");
     assert_eq!(snap["error"], Value::Null);
@@ -155,13 +156,19 @@ async fn cancel_during_discovery_supersedes_start_and_passive_probe() {
 #[tokio::test]
 async fn cached_login_is_rechecked_and_rejected_credentials_are_cleared() {
     let dir = crate::fixture();
-    let t = Tunnel::new(3188, dir.path().into()).unwrap();
+    let t = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
     t.lock().auth = Auth::new("logged_in");
     assert_eq!(
         t.start_devtunnel(|| None, false).await.unwrap_err().message,
         MISSING
     );
-    assert!(!t.lock().auth.logged_in);
+    let snap = t.snapshot();
+    assert_eq!(snap["mode"], "lan");
+    assert_eq!(snap["status"], "error");
+    assert_eq!(snap["error"], MISSING);
+    assert_eq!(snap["devtunnelAuth"]["status"], "error");
+    assert_eq!(snap["devtunnelAuth"]["error"], MISSING);
+    assert_eq!(snap["devtunnelAuth"]["loggedIn"], false);
 
     t.lock().auth = Auth::new("logged_in");
     let op = t.lock().generation;
@@ -180,14 +187,14 @@ async fn cached_login_is_rechecked_and_rejected_credentials_are_cleared() {
 #[tokio::test]
 async fn stop_invalidates_old_callbacks_and_login() {
     let tmp = crate::fixture();
-    let t = Tunnel::new(3188, tmp.path().into()).unwrap();
+    let t = Tunnel::new(3188, tmp.path().into(), Ipv4Addr::LOCALHOST).unwrap();
     let mut old = t.lock().stop.subscribe();
     t.lock().auth = Auth::new("logging_in");
     t.stop();
     assert!(*old.borrow_and_update());
     assert!(t.check_devtunnel_auth(None, 0).await.is_err());
     assert!(t.fail(0, Error::bad("stale")).is_err());
-    let snap = t.snapshot(true);
+    let snap = t.snapshot();
     assert_eq!(snap["status"], "idle");
     assert_eq!(snap["devtunnelAuth"]["status"], "logged_out");
     assert_eq!(snap["error"], Value::Null);
@@ -211,7 +218,7 @@ fn damaged_pairing_is_not_overwritten() {
     let path = dir.path().join(PAIRING);
     for bytes in ["{", "null", r#"{"token":"short"}"#] {
         fs::write(&path, bytes).unwrap();
-        assert!(Tunnel::new(3188, dir.path().into()).is_err());
+        assert!(Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
     }
 }
@@ -219,7 +226,7 @@ fn damaged_pairing_is_not_overwritten() {
 #[tokio::test(start_paused = true)]
 async fn startup_deadline_stops_only_unready_host() {
     let dir = crate::fixture();
-    let t = Tunnel::new(3188, dir.path().into()).unwrap();
+    let t = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
     t.lock().status = "starting";
     assert_eq!(
         t.start_devtunnel(|| None, false).await.unwrap_err().status,
@@ -234,7 +241,7 @@ async fn startup_deadline_stops_only_unready_host() {
         t.watch_startup(0, stop.clone()).await;
         assert_eq!(*stop.borrow(), status == "starting");
     }
-    assert_eq!(t.snapshot(true)["status"], "error");
+    assert_eq!(t.snapshot()["status"], "error");
 }
 
 #[test]

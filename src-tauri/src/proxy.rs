@@ -517,8 +517,7 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
     // 4. Require authentication for everything forwarded to agy --hub
     if !ctx.authenticated {
         if wants_html(&method, &path, req.headers()) {
-            if let Some(mut resp) = pair_asset_response(&state, "/__agy_up/pair") {
-                *resp.status_mut() = StatusCode::OK;
+            if let Some(resp) = pair_asset_response(&state, "/__agy_up/pair") {
                 return Ok(resp);
             }
         }
@@ -793,18 +792,18 @@ async fn proxy_websocket(
     Ok(ws.on_upgrade(move |client_ws| bridge_ws(state, client_ws, upstream, ctx)))
 }
 
-fn to_tungstenite(msg: Message) -> Option<tungstenite::Message> {
+fn to_tungstenite(msg: Message) -> tungstenite::Message {
     match msg {
-        Message::Text(t) => Some(tungstenite::Message::Text(t.as_str().into())),
-        Message::Binary(b) => Some(tungstenite::Message::Binary(b)),
-        Message::Ping(p) => Some(tungstenite::Message::Ping(p)),
-        Message::Pong(p) => Some(tungstenite::Message::Pong(p)),
-        Message::Close(c) => Some(tungstenite::Message::Close(c.map(|frame| {
-            tungstenite::protocol::CloseFrame {
+        Message::Text(t) => tungstenite::Message::Text(t.as_str().into()),
+        Message::Binary(b) => tungstenite::Message::Binary(b),
+        Message::Ping(p) => tungstenite::Message::Ping(p),
+        Message::Pong(p) => tungstenite::Message::Pong(p),
+        Message::Close(c) => {
+            tungstenite::Message::Close(c.map(|frame| tungstenite::protocol::CloseFrame {
                 code: CloseCode::from(frame.code),
                 reason: frame.reason.as_str().into(),
-            }
-        }))),
+            }))
+        }
     }
 }
 
@@ -843,7 +842,7 @@ async fn bridge_ws(
         }
         _ = async {
             while let Some(Ok(msg)) = c_rx.next().await {
-                let Some(msg) = to_tungstenite(msg) else { continue };
+                let msg = to_tungstenite(msg);
                 if msg.is_close() {
                     let _ = timeout(CLOSE_TIMEOUT, u_tx.send(msg)).await;
                     break;

@@ -7,7 +7,7 @@ import { copyTextReliable } from '../shared/clipboard';
 import type { PanelProps } from './types';
 
 interface PairingPanelProps extends PanelProps {
-  onClose?: () => void;
+  onClose: () => void;
 }
 
 export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelProps) {
@@ -76,7 +76,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
     };
   }, [status, userCode, verificationUrl, provider, flash]);
 
-  async function startTunnel(selected: 'github' | 'microsoft' = 'microsoft') {
+  async function startTunnel(selected: 'github' | 'microsoft') {
     setRequesting(true);
     setPendingPublic(true);
     setWantPublicLogin(false);
@@ -97,7 +97,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
 
   async function selectPublic() {
     if (isTunnelActive || tunnelUnavailable || !snapshot) return;
-    if (isLoggedIn || checking || !devtunnelAuth || devtunnelAuth.status === 'unknown') {
+    if (isLoggedIn || checking || status === 'unknown') {
       await startTunnel('microsoft');
     } else {
       setWantPublicLogin(true);
@@ -125,17 +125,15 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
             <QrCode size={14} className="text-[#4B5563]" />
             <span>手机扫码连接</span>
           </div>
-          {onClose && (
-            <Button
-              type="text"
-              size="small"
-              shape="circle"
-              aria-label="关闭弹窗"
-              onClick={onClose}
-              className="!text-[#8C94A3]"
-              icon={<X size={13} />}
-            />
-          )}
+          <Button
+            type="text"
+            size="small"
+            shape="circle"
+            aria-label="关闭弹窗"
+            onClick={onClose}
+            className="!text-[#8C94A3]"
+            icon={<X size={13} />}
+          />
         </div>
 
         <button
@@ -226,17 +224,15 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
               },
             ]}
           />
-          {onClose && (
-            <Button
-              type="text"
-              size="small"
-              shape="circle"
-              aria-label="关闭弹窗"
-              onClick={onClose}
-              className="!text-[#8C94A3]"
-              icon={<X size={13} />}
-            />
-          )}
+          <Button
+            type="text"
+            size="small"
+            shape="circle"
+            aria-label="关闭弹窗"
+            onClick={onClose}
+            className="!text-[#8C94A3]"
+            icon={<X size={13} />}
+          />
         </div>
       </div>
 

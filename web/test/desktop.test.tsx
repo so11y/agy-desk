@@ -45,7 +45,6 @@ function snapshot(revision: number, loggedIn = true): DesktopSnapshot {
     clients: { remote: 0 },
     hub: {
       status: 'running',
-      port: 4410,
       url: 'http://127.0.0.1:4410/',
       frameUrl: 'http://127.0.0.1:50000/?hostTheme=light',
       error: null,
@@ -54,8 +53,6 @@ function snapshot(revision: number, loggedIn = true): DesktopSnapshot {
       mode: 'lan',
       status: 'idle',
       pairingUrl: 'url' + revision,
-      publicUrl: null,
-      port: 3188,
       error: null,
       devtunnelAuth: {
         status: loggedIn ? 'logged_in' : 'logged_out',
@@ -222,7 +219,6 @@ it('switches to public tunnel immediately even while auth is checking', async ()
   const runningSnap = snapshot(4, true);
   runningSnap.tunnel.mode = 'devtunnel';
   runningSnap.tunnel.status = 'running';
-  runningSnap.tunnel.publicUrl = 'https://example.devtunnels.ms';
   runningSnap.tunnel.pairingUrl = 'https://example.devtunnels.ms/?token=tok';
   await finish(runningSnap);
   expect(screen.getByText('https://example.devtunnels.ms/?token=tok')).toBeInTheDocument();

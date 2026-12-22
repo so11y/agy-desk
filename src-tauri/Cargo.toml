@@ -10,7 +10,7 @@ name = "agy_up_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = "2"
 
 [dependencies]
 tauri = { version = "2" }
@@ -19,7 +19,6 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
-hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
@@ -49,6 +48,6 @@ windows-sys = { version = "0.59", features = [
 ] }
 
 [dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
+hyper = { version = "1", features = ["client", "http1"] }
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"

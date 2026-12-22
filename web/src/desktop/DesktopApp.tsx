@@ -10,8 +10,6 @@ import { ArrowDownToLine, Copy, Minus, QrCode, RefreshCw, Square, X } from 'luci
 import { PairingPanel } from './PairingPanel';
 import type { DesktopSnapshot, PanelProps } from './types';
 
-export type { DesktopSnapshot } from './types';
-
 const THEME = {
   token: {
     colorPrimary: '#1F2329',
@@ -77,12 +75,11 @@ function DesktopShell() {
     [message],
   );
 
-  const applySnapshot = useCallback((next: DesktopSnapshot) => {
+  const applySnapshot = useCallback((next: DesktopSnapshot): void => {
     const prev = accepted.current;
-    if (prev && prev.instanceId === next.instanceId && next.revision <= prev.revision) return false;
+    if (prev && prev.instanceId === next.instanceId && next.revision <= prev.revision) return;
     accepted.current = next;
     setSnapshot(next);
-    return true;
   }, []);
 
   useEffect(() => {
@@ -126,29 +123,35 @@ function DesktopShell() {
   const hub = snapshot?.hub;
   const expectedOrigin = frameOrigin(hub?.frameUrl);
 
+  const onToggleMaximize = useCallback(() => {
+    const appWindow = getCurrentWindow();
+    void appWindow.toggleMaximize()
+      .then(() => appWindow.isMaximized())
+      .then(setMaximized)
+      .catch(() => {});
+  }, []);
+
   // Receive drag / double-click-maximize intents from empty top-40px bar inside the hub iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!expectedOrigin || event.origin !== expectedOrigin) return;
       if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
       const type = (event.data as { type?: string } | null)?.type;
-      const appWindow = getCurrentWindow();
       if (type === 'agy-up-drag') {
-        void appWindow.startDragging().catch(() => {});
+        void getCurrentWindow().startDragging().catch(() => {});
       } else if (type === 'agy-up-maximize') {
-        void appWindow.toggleMaximize().then(() => appWindow.isMaximized().then(setMaximized)).catch(() => {});
+        onToggleMaximize();
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [expectedOrigin]);
+  }, [expectedOrigin, onToggleMaximize]);
 
   const call: PanelProps['call'] = async (cmd, args, msg) => {
     try {
       const next = await invoke<DesktopSnapshot>(cmd, args);
       applySnapshot(next);
       if (msg && !next.tunnel.error) flash(msg);
-      return next;
     } catch (err) {
       flash(err instanceof Error ? err.message : String(err));
     }
@@ -159,21 +162,15 @@ function DesktopShell() {
     const target = event.target;
     if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
     if (target.closest('button, a, input, label, [role="button"]')) return;
-    const appWindow = getCurrentWindow();
     if (event.detail === 2) {
-      void appWindow.toggleMaximize().then(() => appWindow.isMaximized().then(setMaximized)).catch(() => {});
+      onToggleMaximize();
     } else {
-      void appWindow.startDragging().catch(() => {});
+      void getCurrentWindow().startDragging().catch(() => {});
     }
   };
 
   const onMinimize = () => {
     void getCurrentWindow().minimize().catch(() => {});
-  };
-
-  const onToggleMaximize = () => {
-    const appWindow = getCurrentWindow();
-    void appWindow.toggleMaximize().then(() => appWindow.isMaximized().then(setMaximized)).catch(() => {});
   };
 
   const onClose = () => {
@@ -210,10 +207,9 @@ function DesktopShell() {
   };
 
   const hasPath = !!snapshot?.agyPath;
-  const isRunning = hub?.status === 'running' && !!hub.frameUrl;
   const isError = hub?.status === 'error' || (!!snapshot && !hasPath);
   const publicRunning = snapshot?.tunnel.mode === 'devtunnel' && snapshot.tunnel.status === 'running';
-  const isLoggingIn = snapshot?.tunnel.devtunnelAuth?.status === 'logging_in';
+  const isLoggingIn = snapshot?.tunnel.devtunnelAuth.status === 'logging_in';
   const remoteCount = snapshot?.clients.remote ?? 0;
 
   const qrTip = publicRunning
@@ -226,7 +222,7 @@ function DesktopShell() {
     <div className="h-full w-full relative bg-white overflow-hidden">
       {/* Full-height Antigravity Hub iframe (merged into one top bar) */}
       <main className="h-full w-full relative bg-[#F6F7F9]">
-        {isRunning && hub?.frameUrl ? (
+        {hub?.status === 'running' && hub.frameUrl ? (
           <iframe
             ref={iframeRef}
             key={hub.url ?? hub.frameUrl}

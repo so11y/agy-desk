@@ -187,11 +187,7 @@ async fn spawn_proxy(
     (dir, state, port, desktop_port, token)
 }
 
-async fn send_raw(
-    port: u16,
-    req: axum::http::Request<Body>,
-) -> axum::http::Response<hyper::body::Incoming> {
-    let _ = port;
+async fn send_raw(req: axum::http::Request<Body>) -> axum::http::Response<hyper::body::Incoming> {
     client().request(req).await.unwrap()
 }
 
@@ -208,7 +204,7 @@ async fn pairing_gate_and_host_origin_checks() {
         .header(HOST, "evil.example.com")
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, bad_host).await;
+    let resp = send_raw(bad_host).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
     // 2. Unauthenticated browser navigation gets pairing page with strict CSP
@@ -219,7 +215,7 @@ async fn pairing_gate_and_host_origin_checks() {
         .header(ACCEPT, "text/html")
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, unauth_nav).await;
+    let resp = send_raw(unauth_nav).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(
         resp.headers()
@@ -244,7 +240,7 @@ async fn pairing_gate_and_host_origin_checks() {
         .header(ACCEPT, "application/json")
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, unauth_api).await;
+    let resp = send_raw(unauth_api).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 
     // 4. QR landing GET /?token=<valid> sets HttpOnly cookie + csrfToken and redirects to /
@@ -254,7 +250,7 @@ async fn pairing_gate_and_host_origin_checks() {
         .header(HOST, format!("127.0.0.1:{port}"))
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, qr_req).await;
+    let resp = send_raw(qr_req).await;
     assert_eq!(resp.status(), StatusCode::FOUND);
     assert_eq!(
         resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
@@ -281,7 +277,7 @@ async fn pairing_gate_and_host_origin_checks() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(json!({"token": token}).to_string()))
         .unwrap();
-    let resp = send_raw(port, post_no_origin).await;
+    let resp = send_raw(post_no_origin).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
     let post_ok = axum::http::Request::builder()
@@ -292,7 +288,7 @@ async fn pairing_gate_and_host_origin_checks() {
         .header(CONTENT_TYPE, "application/json")
         .body(Body::from(json!({"token": token}).to_string()))
         .unwrap();
-    let resp = send_raw(port, post_ok).await;
+    let resp = send_raw(post_ok).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(resp.headers().contains_key(SET_COOKIE));
 
@@ -318,7 +314,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
         .header(COOKIE, format!("agy_up_token={token}; hub_pref=dark"))
         .body(Body::from("hello-hub"))
         .unwrap();
-    let resp = send_raw(port, req).await;
+    let resp = send_raw(req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let sc = resp
         .headers()
@@ -350,7 +346,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
         .header(COOKIE, format!("agy_up_token={token}"))
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, redir_req).await;
+    let resp = send_raw(redir_req).await;
     assert_eq!(resp.status(), StatusCode::FOUND);
     assert_eq!(
         resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
@@ -365,7 +361,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
         .header(COOKIE, format!("agy_up_token={token}"))
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, stream_req).await;
+    let resp = send_raw(stream_req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = axum::body::to_bytes(Body::new(resp.into_body()), 64 * 1024)
         .await
@@ -380,7 +376,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
         .header(COOKIE, format!("agy_up_token={token}"))
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, html_req).await;
+    let resp = send_raw(html_req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let cookies: Vec<_> = resp
         .headers()
@@ -410,7 +406,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
         .header(HOST, format!("127.0.0.1:{_desktop_port}"))
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(_desktop_port, desk_req).await;
+    let resp = send_raw(desk_req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let csp = resp
         .headers()
@@ -437,7 +433,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
         .header(ORIGIN, "https://evil.example.com")
         .body(Body::from("x"))
         .unwrap();
-    let resp = send_raw(_desktop_port, bad_desk_post).await;
+    let resp = send_raw(bad_desk_post).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
     state.stop();
@@ -466,7 +462,7 @@ async fn non_root_html_passes_through_without_bootstrap_limit_or_rewrite() {
         .header(COOKIE, format!("agy_up_token={token}"))
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, req).await;
+    let resp = send_raw(req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(resp.headers()[ACCEPT_ENCODING], "gzip");
     assert!(!resp.headers().contains_key(SET_COOKIE));
@@ -505,7 +501,7 @@ async fn rotation_ends_idle_remote_http_stream_but_desktop_runs_until_shutdown()
             .header(COOKIE, format!("agy_up_token={token}"))
             .body(Body::empty())
             .unwrap();
-        let resp = send_raw(port, req).await;
+        let resp = send_raw(req).await;
         assert_eq!(resp.status(), StatusCode::OK);
         let mut stream = Body::new(resp.into_body()).into_data_stream();
         assert_eq!(stream.next().await.unwrap().unwrap(), "ready");
@@ -668,9 +664,9 @@ async fn counts_authenticated_forwarded_clients_and_excludes_desktop() {
             .body(Body::empty())
             .unwrap()
     };
-    let resp = send_raw(port, request(port, "invalid", "192.0.2.1")).await;
+    let resp = send_raw(request(port, "invalid", "192.0.2.1")).await;
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    let resp = send_raw(desktop_port, request(desktop_port, "", "192.0.2.1")).await;
+    let resp = send_raw(request(desktop_port, "", "192.0.2.1")).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(state.remote_count(), 0);
     for (forwarded, expected) in [
@@ -680,7 +676,7 @@ async fn counts_authenticated_forwarded_clients_and_excludes_desktop() {
         ("", 3),
         ("invalid", 3),
     ] {
-        let resp = send_raw(port, request(port, &token, forwarded)).await;
+        let resp = send_raw(request(port, &token, forwarded)).await;
         assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(state.remote_count(), expected);
     }

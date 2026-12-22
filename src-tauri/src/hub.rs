@@ -122,7 +122,7 @@ impl HubProcess {
     }
 
     fn notify(&self) {
-        self.changes.send_replace("hub");
+        self.changes.send_replace(());
     }
 
     pub fn target(&self) -> Option<(u16, Option<String>)> {
@@ -141,7 +141,6 @@ impl HubProcess {
             .map(|p| format!("http://127.0.0.1:{p}/"));
         json!({
             "status": s.status,
-            "port": s.port,
             "url": url,
             "error": s.error,
         })
@@ -202,7 +201,7 @@ impl HubProcess {
             let _ = std::fs::remove_file(stale);
         }
         let port_str = port.to_string();
-        let (mut child, job) = ChildJob::spawn(&path, &["--hub", "--hub-port", &port_str], None)
+        let (mut child, job) = ChildJob::spawn(&path, &["--hub", "--hub-port", &port_str])
             .map_err(|e| {
                 let msg = format!("启动 agy --hub 失败：{e}");
                 let mut s = self.lock();
@@ -355,7 +354,7 @@ mod tests {
 
     #[test]
     fn timeout_stops_only_the_pending_job_and_retires_its_exit_handler() {
-        let hub = HubProcess::new(watch::channel("state").0);
+        let hub = HubProcess::new(watch::channel(()).0);
         let stop = {
             let mut s = hub.lock();
             s.generation = 2;

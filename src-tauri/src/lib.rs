@@ -23,7 +23,7 @@ use tunnel::Tunnel;
 
 const CLIENT_TTL: Duration = Duration::from_secs(300);
 
-type Changes = watch::Sender<&'static str>;
+type Changes = watch::Sender<()>;
 type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug)]
@@ -93,7 +93,7 @@ impl Drop for WsGuard {
             }
         }
         drop(ws);
-        self.state.changes.send_replace("clients");
+        self.state.changes.send_replace(());
     }
 }
 
@@ -117,9 +117,11 @@ struct AppState {
 
 impl AppState {
     fn new(port: u16, desktop_port: u16, resources: PathBuf, dir: PathBuf) -> Result<Arc<Self>> {
-        let changes = watch::channel("state").0;
+        let changes = watch::channel(()).0;
         let assets = assets::load()?;
-        let tunnel = Tunnel::new(port, dir)?.with_changes(changes.clone());
+        let ips = tunnel::interfaces();
+        let ip = ips.first().copied().unwrap_or(Ipv4Addr::LOCALHOST);
+        let tunnel = Tunnel::new(port, dir, ip)?.with_changes(changes.clone());
         let hub = HubProcess::new(changes.clone());
         Ok(Arc::new(Self {
             port,
@@ -130,7 +132,7 @@ impl AppState {
             hub,
             tunnel,
             proxy_client: proxy::client(),
-            ips: Mutex::new(tunnel::interfaces()),
+            ips: Mutex::new(ips),
             instance: id(),
             revision: Mutex::new(0),
             http_clients: Mutex::new(HashMap::new()),
@@ -163,7 +165,7 @@ impl AppState {
             map.len() != prev_len
         };
         if notify {
-            self.changes.send_replace("clients");
+            self.changes.send_replace(());
         }
     }
 
@@ -172,7 +174,7 @@ impl AppState {
             let mut ws = self.ws_clients.lock().unwrap();
             *ws.entry(client).or_insert(0) += 1;
         }
-        self.changes.send_replace("clients");
+        self.changes.send_replace(());
         WsGuard {
             state: self.clone(),
             client,
@@ -214,14 +216,14 @@ impl AppState {
             "devtunnelAvailable": discovery.devtunnel.is_some(),
             "hub": hub,
             "clients": { "remote": self.remote_count() },
-            "tunnel": self.tunnel.snapshot(true),
+            "tunnel": self.tunnel.snapshot(),
         })
     }
 
     fn rotate(&self) -> Result<()> {
         self.tunnel.rotate_token()?;
         self.http_clients.lock().unwrap().clear();
-        self.changes.send_replace("clients");
+        self.changes.send_replace(());
         Ok(())
     }
 
@@ -258,7 +260,7 @@ impl AppState {
                     self.tunnel.set_ip(ips.first().copied().unwrap_or(Ipv4Addr::LOCALHOST));
                     *self.ips.lock().unwrap() = ips;
                     self.discover(true);
-                    self.changes.send_replace("discovery");
+                    self.changes.send_replace(());
                 }
             }
         }

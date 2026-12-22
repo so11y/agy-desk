@@ -45,19 +45,15 @@ impl ChildJob {
         Ok(Self {})
     }
 
-    pub fn spawn(path: &Path, args: &[&str], cwd: Option<&str>) -> io::Result<(Child, Self)> {
+    pub fn spawn(path: &Path, args: &[&str]) -> io::Result<(Child, Self)> {
         let mut cmd = Command::new(path);
         cmd.args(args)
             .env_clear()
             .envs(crate::discovery::child_environment())
             .kill_on_drop(true)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(cwd) = cwd {
-            cmd.current_dir(cwd).stdin(Stdio::piped());
-        } else {
-            cmd.stdin(Stdio::null());
-        }
         #[cfg(windows)]
         cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         let child = cmd.spawn()?;
@@ -69,24 +65,15 @@ impl ChildJob {
 #[cfg(all(test, windows))]
 #[tokio::test]
 async fn closing_job_terminates_a_waiting_native_child() {
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    let cmd = Path::new(r"C:\Windows\System32\cmd.exe");
-    let cwd = env!("CARGO_MANIFEST_DIR");
-    let (mut child, job) = ChildJob::spawn(
-        cmd,
-        &["/d", "/q", "/c", "echo ready & set /p line="],
-        Some(cwd),
-    )
-    .unwrap();
-    let _keep_open = child.stdin.take().unwrap();
-    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    use tokio::io::AsyncReadExt;
+    let ping = Path::new(r"C:\Windows\System32\ping.exe");
+    let (mut child, job) = ChildJob::spawn(ping, &["-n", "60", "127.0.0.1"]).unwrap();
+    let mut stdout = child.stdout.take().unwrap();
     let deadline = std::time::Duration::from_secs(5);
-    let line = tokio::time::timeout(deadline, lines.next_line())
+    tokio::time::timeout(deadline, stdout.read_u8())
         .await
         .unwrap()
-        .unwrap()
         .unwrap();
-    assert_eq!(line.trim(), "ready");
     assert!(child.try_wait().unwrap().is_none());
     drop(job);
     tokio::time::timeout(deadline, child.wait())

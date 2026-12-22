@@ -361,7 +361,7 @@ fn parse_tunnel_list(out: &Output) -> Result<Vec<Value>> {
     Err(Error::bad("无法获取当前账号的隧道列表"))
 }
 impl Tunnel {
-    pub fn new(port: u16, dir: PathBuf) -> Result<Self> {
+    pub fn new(port: u16, dir: PathBuf, ip: Ipv4Addr) -> Result<Self> {
         let path = dir.join(PAIRING);
         let saved = storage::read_json(&path)?;
         let token = match saved
@@ -382,7 +382,6 @@ impl Tunnel {
                 t
             }
         };
-        let ip = interfaces().first().copied().unwrap_or(Ipv4Addr::LOCALHOST);
         let inner = Inner {
             version: 1,
             token,
@@ -399,7 +398,7 @@ impl Tunnel {
             port,
             dir,
             inner: Arc::new(Mutex::new(inner)),
-            changes: watch::channel("state").0,
+            changes: watch::channel(()).0,
             rotation: watch::channel(1).0,
         })
     }
@@ -418,7 +417,7 @@ impl Tunnel {
         Ok(s)
     }
     fn notify(&self) {
-        self.changes.send_replace("tunnel");
+        self.changes.send_replace(());
     }
     pub fn set_ip(&self, ip: Ipv4Addr) {
         let mut s = self.lock();
@@ -428,13 +427,15 @@ impl Tunnel {
             self.notify();
         }
     }
-    pub fn snapshot(&self, desktop: bool) -> Value {
+    pub fn snapshot(&self) -> Value {
         let s = self.lock();
-        if !desktop {
-            return json!({"mode":s.mode,"status":s.status});
-        }
-        json!({"mode":s.mode,"status":s.status,"port":self.port,
-            "publicUrl":s.public,"pairingUrl":s.pairing(),"error":s.error,"devtunnelAuth":s.auth})
+        json!({
+            "mode": s.mode,
+            "status": s.status,
+            "pairingUrl": s.pairing(),
+            "error": s.error,
+            "devtunnelAuth": s.auth,
+        })
     }
     pub fn pairing_url(&self) -> String {
         self.lock().pairing()
@@ -468,7 +469,7 @@ impl Tunnel {
     async fn output(&self, path: &Path, op: u64, args: &[&str], seconds: u64) -> Result<Output> {
         let (mut child, _job, mut stop) = {
             let s = self.current(op)?;
-            let (child, job) = ChildJob::spawn(path, args, None)?;
+            let (child, job) = ChildJob::spawn(path, args)?;
             (child, job, s.stop.subscribe())
         };
         let run = async {
@@ -565,15 +566,13 @@ impl Tunnel {
             self.notify();
             s.generation
         };
-        let path = discover();
-        drop(self.current(op)?);
-        if let Err(err) = self.check_devtunnel_auth(path.as_deref(), op).await {
+        let Some(path) = discover() else {
+            self.current(op)?.auth = Auth::failed(MISSING);
+            return self.fail(op, Error::bad(MISSING));
+        };
+        if let Err(err) = self.check_devtunnel_auth(Some(&path), op).await {
             return self.fail(op, err);
         }
-        let path = match path {
-            Some(p) => p,
-            None => return self.fail(op, Error::bad(MISSING)),
-        };
         let auth = self.current(op)?.auth.clone();
         if auth.logged_in {
             return self.launch(path, op).await;
@@ -604,7 +603,7 @@ impl Tunnel {
         let mut s = self.current(op)?;
         let provider = if github { "GitHub" } else { "Microsoft" };
         let flag = if github { "--github" } else { "--entra" };
-        let (mut child, job) = match ChildJob::spawn(&path, &["user", "login", flag, "-d"], None) {
+        let (mut child, job) = match ChildJob::spawn(&path, &["user", "login", flag, "-d"]) {
             Ok(pair) => pair,
             Err(e) => {
                 s.auth = Auth::failed(e.to_string());
@@ -813,7 +812,7 @@ impl Tunnel {
         }
         storage::save_json(
             &self.dir.join(TUNNEL),
-            &json!({"tunnelId":id,"account":account,"provider":auth.provider,"port":self.port,"portUri":uri}),
+            &json!({"tunnelId":id,"account":account,"provider":auth.provider,"port":self.port}),
         )?;
         Ok((id, uri))
     }
@@ -846,7 +845,7 @@ impl Tunnel {
             Err(e) => return self.fail(op, e),
         };
         let s = self.current(op)?;
-        let (mut child, job) = match ChildJob::spawn(&path, &["host", &id], None) {
+        let (mut child, job) = match ChildJob::spawn(&path, &["host", &id]) {
             Ok(pair) => pair,
             Err(e) => {
                 drop(s);

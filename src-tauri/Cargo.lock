@@ -37,7 +37,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
- "tower",
  "url",
  "uuid",
  "windows-sys 0.59.0",

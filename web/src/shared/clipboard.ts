@@ -8,7 +8,7 @@ export async function copyTextReliable(text: string) {
   const previous = document.activeElement;
   const ta = document.createElement('textarea');
   ta.value = text;
-  ta.className = 'clipboard-source';
+  ta.style.cssText = 'position: fixed; opacity: 0; pointer-events: none; left: -9999px';
   ta.readOnly = true;
   document.body.appendChild(ta);
   ta.focus();
