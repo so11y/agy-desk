@@ -1,0 +1,669 @@
+use crate::{assets::CSP, AppState, Error, Result};
+use axum::{
+    body::Body,
+    extract::{
+        ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
+        ConnectInfo, FromRequestParts, Request, State,
+    },
+    http::{header::*, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    Json, Router,
+};
+use futures_util::{SinkExt, StreamExt};
+use hyper_util::{
+    client::legacy::{connect::HttpConnector, Client},
+    rt::TokioExecutor,
+};
+use percent_encoding::percent_decode_str;
+use serde_json::{json, Value};
+use std::{
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::Arc,
+};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{self, client::IntoClientRequest, protocol::frame::coding::CloseCode},
+};
+
+pub type HttpClient = Client<HttpConnector, Body>;
+
+pub fn client() -> HttpClient {
+    let mut connector = HttpConnector::new();
+    connector.set_nodelay(true);
+    Client::builder(TokioExecutor::new()).build(connector)
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new().fallback(handle).with_state(state)
+}
+
+pub async fn serve(listener: std::net::TcpListener, state: Arc<AppState>) -> io::Result<()> {
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let mut shutdown = state.shutdown.subscribe();
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = shutdown.wait_for(|v| *v).await;
+    })
+    .await
+}
+
+fn json_response(status: StatusCode, data: Value) -> Response {
+    (
+        status,
+        [
+            (CACHE_CONTROL, "no-store"),
+            (CONTENT_TYPE, "application/json; charset=utf-8"),
+        ],
+        Json(data),
+    )
+        .into_response()
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        json_response(
+            StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+            json!({"ok": false, "error": self.message}),
+        )
+    }
+}
+
+fn header<'a>(headers: &'a HeaderMap, k: &str) -> &'a str {
+    headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("")
+}
+
+fn decode(s: &str) -> Option<String> {
+    if s.as_bytes().iter().enumerate().any(|(i, c)| {
+        *c == b'%'
+            && !s
+                .as_bytes()
+                .get(i + 1..i + 3)
+                .is_some_and(|b| b.iter().all(u8::is_ascii_hexdigit))
+    }) {
+        return None;
+    }
+    percent_decode_str(s)
+        .decode_utf8()
+        .ok()
+        .map(|s| s.into_owned())
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    header(headers, "cookie")
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("agy_up_token="))
+        .and_then(decode)
+}
+
+fn strip_gateway_cookie(headers: &HeaderMap) -> Option<String> {
+    let raw = header(headers, "cookie");
+    if raw.is_empty() {
+        return None;
+    }
+    let kept: Vec<_> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|part| !part.is_empty() && !part.starts_with("agy_up_token="))
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("; "))
+}
+
+fn is_hop_by_hop(name: &HeaderName, connection_tokens: &[String]) -> bool {
+    let lower = name.as_str();
+    matches!(
+        lower,
+        "connection"
+            | "keep-alive"
+            | "proxy-authenticate"
+            | "proxy-authorization"
+            | "te"
+            | "trailers"
+            | "transfer-encoding"
+            | "upgrade"
+    ) || connection_tokens.iter().any(|t| t == lower)
+}
+
+fn connection_header_tokens(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
+    header(headers, "upgrade").eq_ignore_ascii_case("websocket")
+        && connection_header_tokens(headers)
+            .iter()
+            .any(|t| t == "upgrade")
+}
+
+struct Context {
+    peer: IpAddr,
+    version: u64,
+    authenticated: bool,
+    secure: bool,
+}
+
+impl Context {
+    fn check(&self, state: &AppState) -> Result<()> {
+        if self.version != state.tunnel.version() {
+            return Err(Error::new(401, "配对码已刷新"));
+        }
+        if *state.shutdown.borrow() {
+            return Err(Error::new(503, "正在关闭"));
+        }
+        Ok(())
+    }
+
+    fn cookie(&self, token: &str) -> String {
+        format!(
+            "agy_up_token={token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax{}",
+            if self.secure { "; Secure" } else { "" }
+        )
+    }
+
+    fn new(state: &AppState, req: &Request) -> Result<Self> {
+        let uri = req.uri();
+        if uri.scheme().is_some()
+            || uri.authority().is_some()
+            || !uri.path().starts_with('/')
+            || uri.path().starts_with("//")
+            || uri
+                .path_and_query()
+                .is_some_and(|p| p.as_str().contains('\\'))
+        {
+            return Err(Error::bad("无效请求路径"));
+        }
+        let headers = req.headers();
+        let peer = req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|a| a.0.ip().to_canonical())
+            .unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+        let host = header(headers, "host").to_ascii_lowercase();
+        let suffix = if state.port == 80 {
+            String::new()
+        } else {
+            format!(":{}", state.port)
+        };
+        let local = ["localhost", "127.0.0.1", "[::1]"]
+            .iter()
+            .any(|h| host == format!("{h}{suffix}"));
+        let lan = state
+            .ips
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|ip| host == format!("{ip}{suffix}"));
+        let public = state.tunnel.public_url();
+        let public_host = public
+            .as_ref()
+            .is_some_and(|url| url == &format!("https://{host}"));
+        if headers.get_all(HOST).iter().count() != 1 || !(local || lan || public_host) {
+            return Err(Error::new(403, "无效主机"));
+        }
+        let has_origin = headers.contains_key(ORIGIN);
+        if has_origin {
+            let origin = header(headers, "origin");
+            let local_ok = (local || lan) && origin == format!("http://{host}");
+            let proxy_ok = public.as_deref() == Some(origin)
+                && (public_host
+                    || peer == Ipv4Addr::LOCALHOST && local
+                    || peer == std::net::Ipv6Addr::LOCALHOST && local);
+            if headers.get_all(ORIGIN).iter().count() != 1 || !(local_ok || proxy_ok) {
+                return Err(Error::new(403, "来源不受信任"));
+            }
+        }
+        let bearer = header(headers, "authorization")
+            .strip_prefix("Bearer ")
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let candidate = bearer.map(str::to_owned).or_else(|| cookie_token(headers));
+        let version = candidate
+            .as_deref()
+            .and_then(|token| state.tunnel.verify_token(token));
+        let unsafe_method = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        if (unsafe_method || headers.contains_key(UPGRADE))
+            && !has_origin
+            && !(bearer.is_some() && version.is_some())
+        {
+            return Err(Error::new(403, "缺少可信来源"));
+        }
+        let ctx = Self {
+            peer,
+            version: version.unwrap_or_else(|| state.tunnel.version()),
+            authenticated: version.is_some(),
+            secure: header(headers, "x-forwarded-proto") == "https" || public_host,
+        };
+        ctx.check(state)?;
+        Ok(ctx)
+    }
+}
+
+fn pair_asset_response(state: &AppState, path: &str) -> Option<Response> {
+    let asset = state.assets.get(path)?;
+    let mut response = (
+        [
+            (CONTENT_TYPE, asset.content_type),
+            (X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (CACHE_CONTROL, asset.cache),
+            (REFERRER_POLICY, "no-referrer"),
+        ],
+        asset.bytes.clone(),
+    )
+        .into_response();
+    if path == "/__agy_up/pair" {
+        response
+            .headers_mut()
+            .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    }
+    Some(response)
+}
+
+fn wants_html(method: &Method, path: &str, headers: &HeaderMap) -> bool {
+    *method == Method::GET
+        && (path == "/"
+            || header(headers, "accept").contains("text/html")
+            || header(headers, "sec-fetch-mode") == "navigate")
+}
+
+fn query_token(uri: &Uri) -> Option<String> {
+    url::form_urlencoded::parse(uri.query().unwrap_or("").as_bytes())
+        .find(|(k, _)| k == "token")
+        .map(|(_, v)| v.into_owned())
+}
+
+fn rewrite_referer(raw: &str, hub_origin: &str) -> Option<HeaderValue> {
+    let parsed = url::Url::parse(raw).ok()?;
+    let mut rewritten = format!("{hub_origin}{}", parsed.path());
+    if let Some(q) = parsed.query() {
+        rewritten.push('?');
+        rewritten.push_str(q);
+    }
+    HeaderValue::from_str(&rewritten).ok()
+}
+
+fn rewrite_location(raw: &str, hub_origin: &str) -> String {
+    if let Some(rest) = raw.strip_prefix(hub_origin) {
+        if rest.is_empty() {
+            "/".into()
+        } else {
+            rest.into()
+        }
+    } else {
+        raw.into()
+    }
+}
+
+fn strip_cookie_domain(raw: &str) -> String {
+    raw.split(';')
+        .filter(|part| {
+            let trimmed = part.trim();
+            !trimmed
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case("domain="))
+        })
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Response> {
+    let ctx = Context::new(&state, &req)?;
+    let path = req.uri().path().to_owned();
+    let method = req.method().clone();
+
+    // 1. Pairing static assets under dedicated /__agy_up/ prefix (never collides with agy --hub)
+    if method == Method::GET && path.starts_with("/__agy_up/assets/") {
+        if let Some(resp) = pair_asset_response(&state, &path) {
+            return Ok(resp);
+        }
+        return Err(Error::new(404, "Not Found"));
+    }
+
+    // 2. Pairing POST endpoint
+    if method == Method::POST && path == "/__agy_up/pair" {
+        let content = header(req.headers(), "content-type")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if !content.eq_ignore_ascii_case("application/json") {
+            return Err(Error::new(415, "需要 application/json"));
+        }
+        let bytes = axum::body::to_bytes(req.into_body(), 16 * 1024)
+            .await
+            .map_err(|_| Error::new(413, "请求体过大"))?;
+        let data: Value =
+            serde_json::from_slice(&bytes).map_err(|_| Error::bad("无效的 JSON 请求体"))?;
+        let token = data["token"].as_str().unwrap_or("").trim();
+        if state.tunnel.verify_token(token).is_none() {
+            return Err(Error::new(401, "配对码无效或已刷新"));
+        }
+        let mut response = json_response(StatusCode::OK, json!({"ok": true}));
+        response
+            .headers_mut()
+            .insert(SET_COOKIE, ctx.cookie(token).parse().unwrap());
+        return Ok(response);
+    }
+
+    // 3. QR link landing: GET /?token=<valid> -> set HttpOnly cookie and redirect to /
+    if method == Method::GET && path == "/" {
+        if let Some(token) = query_token(req.uri()) {
+            if state.tunnel.verify_token(&token).is_some() {
+                return Ok((
+                    StatusCode::FOUND,
+                    [
+                        (LOCATION, "/".to_owned()),
+                        (CACHE_CONTROL, "no-store".into()),
+                        (REFERRER_POLICY, "no-referrer".into()),
+                        (SET_COOKIE, ctx.cookie(&token)),
+                    ],
+                )
+                    .into_response());
+            }
+        }
+    }
+
+    // 4. Require authentication for everything forwarded to agy --hub
+    if !ctx.authenticated {
+        if wants_html(&method, &path, req.headers()) {
+            if let Some(mut resp) = pair_asset_response(&state, "/__agy_up/pair") {
+                *resp.status_mut() = StatusCode::OK;
+                return Ok(resp);
+            }
+        }
+        return Err(Error::new(401, "未配对或配对已失效，请重新扫码连接"));
+    }
+
+    // Record authenticated remote client activity
+    state.record_client(ctx.peer);
+
+    let Some(hub_port) = state.hub.port() else {
+        return Err(Error::new(
+            503,
+            "Antigravity Hub 正在启动或未运行，请稍候重试",
+        ));
+    };
+
+    // 5. WebSocket upgrade proxy
+    if method == Method::GET && is_websocket_upgrade(req.headers()) {
+        return proxy_websocket(state, req, ctx.version, ctx.peer, hub_port).await;
+    }
+
+    // 6. Standard + streaming HTTP proxy to 127.0.0.1:<hub_port>
+    proxy_http(&state, req, hub_port).await
+}
+
+async fn proxy_http(state: &AppState, req: Request, hub_port: u16) -> Result<Response> {
+    let hub_host = format!("127.0.0.1:{hub_port}");
+    let hub_origin = format!("http://{hub_host}");
+    let pq = req
+        .uri()
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/");
+    let upstream_uri: Uri = format!("{hub_origin}{pq}")
+        .parse()
+        .map_err(|_| Error::bad("无效的转发路径"))?;
+
+    let (parts, body) = req.into_parts();
+    let conn_tokens = connection_header_tokens(&parts.headers);
+    let mut out_req = axum::http::Request::builder()
+        .method(parts.method)
+        .uri(upstream_uri);
+
+    let out_headers = out_req.headers_mut().unwrap();
+    for (name, value) in &parts.headers {
+        if is_hop_by_hop(name, &conn_tokens)
+            || *name == HOST
+            || *name == ORIGIN
+            || *name == REFERER
+            || *name == COOKIE
+            || *name == AUTHORIZATION
+        {
+            continue;
+        }
+        out_headers.append(name.clone(), value.clone());
+    }
+    out_headers.insert(HOST, HeaderValue::from_str(&hub_host).unwrap());
+    if parts.headers.contains_key(ORIGIN) {
+        out_headers.insert(ORIGIN, HeaderValue::from_str(&hub_origin).unwrap());
+    }
+    if let Some(referer) = parts
+        .headers
+        .get(REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|raw| rewrite_referer(raw, &hub_origin))
+    {
+        out_headers.insert(REFERER, referer);
+    }
+    if let Some(cookie) = strip_gateway_cookie(&parts.headers) {
+        if let Ok(val) = HeaderValue::from_str(&cookie) {
+            out_headers.insert(COOKIE, val);
+        }
+    }
+
+    let upstream_req = out_req
+        .body(body)
+        .map_err(|_| Error::new(500, "构造转发请求失败"))?;
+    let upstream_resp = state
+        .proxy_client
+        .request(upstream_req)
+        .await
+        .map_err(|e| Error::new(502, format!("连接本地 Antigravity Hub 失败：{e}")))?;
+
+    let (resp_parts, resp_body) = upstream_resp.into_parts();
+    let resp_conn_tokens = connection_header_tokens(&resp_parts.headers);
+    let mut builder = Response::builder().status(resp_parts.status);
+    let headers = builder.headers_mut().unwrap();
+    for (name, value) in &resp_parts.headers {
+        if is_hop_by_hop(name, &resp_conn_tokens) {
+            continue;
+        }
+        if *name == LOCATION {
+            if let Ok(raw) = value.to_str() {
+                let rewritten = rewrite_location(raw, &hub_origin);
+                if let Ok(v) = HeaderValue::from_str(&rewritten) {
+                    headers.append(LOCATION, v);
+                    continue;
+                }
+            }
+        }
+        if *name == SET_COOKIE {
+            if let Ok(raw) = value.to_str() {
+                let cleaned = strip_cookie_domain(raw);
+                if let Ok(v) = HeaderValue::from_str(&cleaned) {
+                    headers.append(SET_COOKIE, v);
+                    continue;
+                }
+            }
+        }
+        headers.append(name.clone(), value.clone());
+    }
+    builder
+        .body(Body::new(resp_body))
+        .map_err(|_| Error::new(500, "构造转发响应失败"))
+}
+
+async fn proxy_websocket(
+    state: Arc<AppState>,
+    req: Request,
+    version: u64,
+    peer: IpAddr,
+    hub_port: u16,
+) -> Result<Response> {
+    let (mut parts, _) = req.into_parts();
+    let pq = parts
+        .uri
+        .path_and_query()
+        .map(|pq| pq.as_str())
+        .unwrap_or("/")
+        .to_owned();
+    let cookie = strip_gateway_cookie(&parts.headers);
+    let protocols: Vec<String> = parts
+        .headers
+        .get_all(SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|s| s.split(','))
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let proto_header = (!protocols.is_empty()).then(|| protocols.join(", "));
+
+    let mut ws = WebSocketUpgrade::from_request_parts(&mut parts, &())
+        .await
+        .map_err(|_| Error::bad("无效的 WebSocket 请求"))?;
+    if !protocols.is_empty() {
+        ws = ws.protocols(protocols);
+    }
+
+    let hub_host = format!("127.0.0.1:{hub_port}");
+    let ws_url = format!("ws://{hub_host}{pq}");
+    let mut upstream_req = ws_url
+        .into_client_request()
+        .map_err(|_| Error::bad("无效的 WebSocket 转发地址"))?;
+    upstream_req
+        .headers_mut()
+        .insert(HOST, HeaderValue::from_str(&hub_host).unwrap());
+    upstream_req.headers_mut().insert(
+        ORIGIN,
+        HeaderValue::from_str(&format!("http://{hub_host}")).unwrap(),
+    );
+    if let Some(c) = cookie {
+        if let Ok(val) = HeaderValue::from_str(&c) {
+            upstream_req.headers_mut().insert(COOKIE, val);
+        }
+    }
+    if let Some(p) = proto_header {
+        if let Ok(val) = HeaderValue::from_str(&p) {
+            upstream_req
+                .headers_mut()
+                .insert(SEC_WEBSOCKET_PROTOCOL, val);
+        }
+    }
+
+    let (upstream, _) = connect_async(upstream_req)
+        .await
+        .map_err(|e| Error::new(502, format!("连接本地 Hub WebSocket 失败：{e}")))?;
+
+    Ok(ws.on_upgrade(move |client_ws| bridge_ws(state, client_ws, upstream, version, peer)))
+}
+
+fn to_tungstenite(msg: Message) -> Option<tungstenite::Message> {
+    match msg {
+        Message::Text(t) => Some(tungstenite::Message::Text(t.as_str().into())),
+        Message::Binary(b) => Some(tungstenite::Message::Binary(b)),
+        Message::Ping(p) => Some(tungstenite::Message::Ping(p)),
+        Message::Pong(p) => Some(tungstenite::Message::Pong(p)),
+        Message::Close(c) => Some(tungstenite::Message::Close(c.map(|frame| {
+            tungstenite::protocol::CloseFrame {
+                code: CloseCode::from(frame.code),
+                reason: frame.reason.as_str().into(),
+            }
+        }))),
+    }
+}
+
+fn from_tungstenite(msg: tungstenite::Message) -> Option<Message> {
+    match msg {
+        tungstenite::Message::Text(t) => Some(Message::Text(t.as_str().into())),
+        tungstenite::Message::Binary(b) => Some(Message::Binary(b)),
+        tungstenite::Message::Ping(p) => Some(Message::Ping(p)),
+        tungstenite::Message::Pong(p) => Some(Message::Pong(p)),
+        tungstenite::Message::Close(c) => Some(Message::Close(c.map(|frame| CloseFrame {
+            code: frame.code.into(),
+            reason: frame.reason.as_str().into(),
+        }))),
+        tungstenite::Message::Frame(_) => None,
+    }
+}
+
+async fn bridge_ws(
+    state: Arc<AppState>,
+    client_ws: WebSocket,
+    upstream_ws: tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+    version: u64,
+    peer: IpAddr,
+) {
+    let _guard = state.track_ws(peer);
+    let mut rotation = state.tunnel.rotation.subscribe();
+    let mut shutdown = state.shutdown.subscribe();
+    let (mut c_tx, mut c_rx) = client_ws.split();
+    let (mut u_tx, mut u_rx) = upstream_ws.split();
+
+    loop {
+        if *rotation.borrow() != version {
+            let _ = c_tx
+                .send(Message::Close(Some(CloseFrame {
+                    code: 4001,
+                    reason: "pairing rotated".into(),
+                })))
+                .await;
+            break;
+        }
+        if *shutdown.borrow() {
+            let _ = c_tx.send(Message::Close(None)).await;
+            break;
+        }
+        tokio::select! {
+            _ = rotation.changed() => {
+                if *rotation.borrow() != version {
+                    let _ = c_tx.send(Message::Close(Some(CloseFrame {
+                        code: 4001,
+                        reason: "pairing rotated".into(),
+                    }))).await;
+                    break;
+                }
+            }
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() {
+                    let _ = c_tx.send(Message::Close(None)).await;
+                    break;
+                }
+            }
+            msg = c_rx.next() => match msg {
+                Some(Ok(m)) => {
+                    let is_close = matches!(m, Message::Close(_));
+                    if let Some(t) = to_tungstenite(m) {
+                        if u_tx.send(t).await.is_err() {
+                            break;
+                        }
+                    }
+                    if is_close {
+                        break;
+                    }
+                }
+                _ => break,
+            },
+            msg = u_rx.next() => match msg {
+                Some(Ok(m)) => {
+                    let is_close = matches!(m, tungstenite::Message::Close(_));
+                    if let Some(a) = from_tungstenite(m) {
+                        if c_tx.send(a).await.is_err() {
+                            break;
+                        }
+                    }
+                    if is_close {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+    }
+    let _ = u_tx.close().await;
+}
+
+#[cfg(test)]
+mod tests;

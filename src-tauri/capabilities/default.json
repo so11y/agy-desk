@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for Agy Up main desktop window",
-  "windows": ["main"],
+  "description": "Default capabilities for trusted Agy Up toolbar and pairing webviews only",
+  "webviews": ["toolbar", "pairing"],
   "permissions": [
     "core:default",
     "opener:default",

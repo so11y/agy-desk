@@ -14,11 +14,13 @@ use tauri::utils::assets::{AssetKey, AssetsIter, CspHash};
 pub struct Web;
 
 // Cargo builds without tauri/custom-protocol would otherwise target devUrl.
-// Only the local webview gets desktop.html; HTTP never calls this provider.
+// Only local trusted desktop webviews read through this Tauri asset provider.
 impl<R: tauri::Runtime> tauri::Assets<R> for Web {
     fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
         let path = key.as_ref().strip_prefix('/')?;
-        if path != "desktop.html" && !path.starts_with("assets/") {
+        if !matches!(path, "desktop.html" | "pairing.html" | "loading.html")
+            && !path.starts_with("assets/")
+        {
             return None;
         }
         if path.contains("..") || path.contains(['\\', ':']) {
@@ -36,13 +38,15 @@ impl<R: tauri::Runtime> tauri::Assets<R> for Web {
 
 pub const CSP: &str = concat!(
     "frame-ancestors 'none'; base-uri 'none'; object-src 'none'; ",
-    "script-src 'self'; style-src 'self'; img-src 'self' blob:"
+    "script-src 'self'; style-src 'self'; img-src 'self' data:"
 );
+
 pub struct Asset {
     pub bytes: Bytes,
     pub content_type: &'static str,
     pub cache: &'static str,
 }
+
 pub type Assets = HashMap<String, Asset>;
 
 #[derive(Deserialize)]
@@ -67,26 +71,30 @@ fn read(name: &str) -> io::Result<Bytes> {
     })
 }
 
+/// Loads only the remote pairing gate HTML and its assets under `/__agy_up/`.
 pub fn load() -> io::Result<Assets> {
     let manifest: HashMap<String, Chunk> = serde_json::from_slice(&read(".vite/manifest.json")?)?;
     let mut map = Assets::new();
+    let html = String::from_utf8(read("pair.html")?.to_vec())
+        .map_err(|_| io::Error::other("pair.html 编码无效"))?
+        .replace("\"/assets/", "\"/__agy_up/assets/");
     map.insert(
-        "/".into(),
+        "/__agy_up/pair".into(),
         Asset {
-            bytes: read("index.html")?,
+            bytes: Bytes::from(html),
             content_type: "text/html; charset=utf-8",
             cache: "no-store",
         },
     );
-    let mut pending = vec!["index.html"];
+    let mut pending = vec!["pair.html"];
     let mut seen = HashSet::new();
-    let mut names = vec!["assets/gemini.svg", "assets/icon.png"];
+    let mut names = vec!["assets/icon.png"];
     while let Some(key) = pending.pop() {
         if !seen.insert(key) {
             continue;
         }
-        if key == "desktop.html" {
-            return Err(io::Error::other("网页不能引用桌面入口"));
+        if matches!(key, "desktop.html" | "pairing.html" | "loading.html") {
+            return Err(io::Error::other("远程配对页不能引用桌面入口"));
         }
         let chunk = manifest
             .get(key)
@@ -106,7 +114,11 @@ pub fn load() -> io::Result<Assets> {
             .unwrap();
     let hashed = Regex::new(r"-[a-zA-Z0-9_-]{8,}\.[a-z0-9]+$").unwrap();
     for name in names {
-        if !valid.is_match(name) || name.contains("..") || name.starts_with("assets/desktop-") {
+        if !valid.is_match(name)
+            || name.contains("..")
+            || name.starts_with("assets/desktop-")
+            || name.starts_with("assets/pairing-")
+        {
             return Err(io::Error::other("无效的静态资源路径"));
         }
         let content_type = match name.rsplit('.').next().unwrap() {
@@ -124,7 +136,7 @@ pub fn load() -> io::Result<Assets> {
             "no-store"
         };
         map.insert(
-            format!("/{name}"),
+            format!("/__agy_up/{name}"),
             Asset {
                 bytes: read(name)?,
                 content_type,
@@ -138,36 +150,19 @@ pub fn load() -> io::Result<Assets> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn desktop_does_not_load_chat_markdown() {
-        let manifest: HashMap<String, Chunk> =
-            serde_json::from_slice(&read(".vite/manifest.json").unwrap()).unwrap();
-        let mut pending = vec!["desktop.html"];
-        let mut seen = HashSet::new();
-        while let Some(key) = pending.pop() {
-            if seen.insert(key) {
-                let chunk = &manifest[key];
-                assert!(!chunk.file.starts_with("assets/markdown-"), "{key}");
-                pending.extend(chunk.imports.iter().map(String::as_str));
-            }
-        }
-    }
 
     #[test]
-    fn phone_graph_contains_shared_chunks_but_no_desktop_entry() {
+    fn remote_pair_page_only_exposes_isolated_prefix() {
         let map = load().unwrap();
-        assert_eq!(map["/"].cache, "no-store");
-        assert_eq!(map["/assets/gemini.svg"].cache, "no-store");
-        assert_eq!(map["/assets/icon.png"].cache, "no-store");
-        assert!(map.keys().any(|k| k.starts_with("/assets/markdown-")));
-        assert!(map
-            .iter()
-            .any(|(k, v)| k.ends_with(".css") && v.cache.ends_with("immutable")));
-        for path in Web::iter()
-            .filter(|p| p.contains("desktop") || p.starts_with(".vite/") || p == "index.html")
-        {
-            assert!(!map.contains_key(&format!("/{path}")));
+        assert_eq!(map["/__agy_up/pair"].cache, "no-store");
+        assert!(map.contains_key("/__agy_up/assets/icon.png"));
+        for key in map.keys() {
+            assert!(key.starts_with("/__agy_up/"), "{key}");
+            assert!(!key.contains("desktop"), "{key}");
+            assert!(!key.contains("pairing"), "{key}");
         }
         assert!(<Web as tauri::Assets<tauri::Wry>>::get(&Web, &"desktop.html".into()).is_some());
+        assert!(<Web as tauri::Assets<tauri::Wry>>::get(&Web, &"pairing.html".into()).is_some());
+        assert!(<Web as tauri::Assets<tauri::Wry>>::get(&Web, &"loading.html".into()).is_some());
     }
 }

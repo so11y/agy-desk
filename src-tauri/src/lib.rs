@@ -1,29 +1,31 @@
-mod acp;
 mod assets;
-mod attachments;
 mod discovery;
-mod http;
+mod hub;
 mod job;
+mod proxy;
 mod storage;
 mod tunnel;
 
-use acp::{Change, Hub};
-use attachments::Attachments;
 use discovery::Discovery;
+use hub::HubProcess;
 use serde_json::{json, Value};
 use std::{
+    collections::{HashMap, HashSet},
     io,
-    net::{Ipv4Addr, TcpListener},
+    net::{IpAddr, Ipv4Addr, TcpListener},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
-    },
-    time::Duration,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
-use tauri::{Emitter, Manager, State};
+use tauri::{
+    webview::WebviewBuilder, window::WindowBuilder, AppHandle, Emitter, Manager, PhysicalPosition,
+    PhysicalSize, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+};
 use tokio::sync::watch;
 use tunnel::Tunnel;
+
+const TOOLBAR_HEIGHT: f64 = 40.0;
+const CLIENT_TTL: Duration = Duration::from_secs(300);
 
 type Changes = watch::Sender<&'static str>;
 type Result<T> = std::result::Result<T, Error>;
@@ -32,16 +34,12 @@ type Result<T> = std::result::Result<T, Error>;
 struct Error {
     status: u16,
     message: String,
-    code: Option<&'static str>,
-    expired_ids: Vec<String>,
 }
 impl Error {
     fn new(status: u16, message: impl Into<String>) -> Self {
         Self {
             status,
             message: message.into(),
-            code: None,
-            expired_ids: vec![],
         }
     }
     fn bad(message: impl Into<String>) -> Self {
@@ -62,21 +60,39 @@ impl From<io::Error> for Error {
         Self::new(500, err.to_string())
     }
 }
+
 fn id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
-fn now() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
+
 fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
         return s.to_owned();
     }
     String::from_utf16_lossy(&s.encode_utf16().take(max).collect::<Vec<_>>())
 }
+
 #[cfg(test)]
 fn fixture() -> tempfile::TempDir {
     tempfile::tempdir_in(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap()
+}
+
+struct WsGuard {
+    state: Arc<AppState>,
+    peer: IpAddr,
+}
+impl Drop for WsGuard {
+    fn drop(&mut self) {
+        let mut ws = self.state.ws_clients.lock().unwrap();
+        if let Some(count) = ws.get_mut(&self.peer) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                ws.remove(&self.peer);
+            }
+        }
+        drop(ws);
+        self.state.changes.send_replace("clients");
+    }
 }
 
 struct AppState {
@@ -84,48 +100,42 @@ struct AppState {
     resources: PathBuf,
     discovery: Mutex<Discovery>,
     assets: assets::Assets,
-    hub: Hub,
-    attachments: Attachments,
+    hub: HubProcess,
     tunnel: Tunnel,
+    proxy_client: proxy::HttpClient,
     ips: Mutex<Vec<Ipv4Addr>>,
     instance: String,
     revision: Mutex<u64>,
-    clients: AtomicUsize,
+    http_clients: Mutex<HashMap<IpAddr, Instant>>,
+    ws_clients: Mutex<HashMap<IpAddr, usize>>,
     changes: Changes,
-    frames: watch::Sender<Option<axum::extract::ws::Utf8Bytes>>,
     shutdown: watch::Sender<bool>,
 }
 
 impl AppState {
-    fn new(
-        port: u16,
-        resources: PathBuf,
-        dir: PathBuf,
-        root: PathBuf,
-        cwd: String,
-    ) -> Result<Arc<Self>> {
+    fn new(port: u16, resources: PathBuf, dir: PathBuf) -> Result<Arc<Self>> {
         let changes = watch::channel("state").0;
         let assets = assets::load()?;
-        let attachments = Attachments::new(root)?;
-        let tunnel = Tunnel::new(port, dir.clone())?.with_changes(changes.clone());
-        let hub = Hub::new(dir, cwd, attachments.clone(), changes.clone())?;
+        let tunnel = Tunnel::new(port, dir)?.with_changes(changes.clone());
+        let hub = HubProcess::new(changes.clone());
         Ok(Arc::new(Self {
             port,
             discovery: Mutex::new(Discovery::find(&resources)),
             resources,
             assets,
             hub,
-            attachments,
             tunnel,
+            proxy_client: proxy::client(),
             ips: Mutex::new(tunnel::interfaces()),
             instance: id(),
             revision: Mutex::new(0),
-            clients: AtomicUsize::new(0),
+            http_clients: Mutex::new(HashMap::new()),
+            ws_clients: Mutex::new(HashMap::new()),
             changes,
-            frames: watch::channel(None).0,
             shutdown: watch::channel(false).0,
         }))
     }
+
     fn discover(&self, refresh: bool) -> Discovery {
         if refresh {
             let result = Discovery::find(&self.resources);
@@ -134,159 +144,215 @@ impl AppState {
         }
         self.discovery.lock().unwrap().clone()
     }
-    fn snapshot(&self, desktop: bool) -> Value {
-        // Hold the sequence lock through sampling so later revisions never sample first.
+
+    fn record_client(&self, peer: IpAddr) {
+        if peer.is_loopback() || peer.is_unspecified() {
+            return;
+        }
+        let now = Instant::now();
+        let notify = {
+            let mut map = self.http_clients.lock().unwrap();
+            map.retain(|_, seen| now.saturating_duration_since(*seen) < CLIENT_TTL);
+            let prev_len = map.len();
+            map.insert(peer, now);
+            map.len() != prev_len
+        };
+        if notify {
+            self.changes.send_replace("clients");
+        }
+    }
+
+    fn track_ws(self: &Arc<Self>, peer: IpAddr) -> Option<WsGuard> {
+        if peer.is_loopback() || peer.is_unspecified() {
+            return None;
+        }
+        {
+            let mut ws = self.ws_clients.lock().unwrap();
+            *ws.entry(peer).or_insert(0) += 1;
+        }
+        self.changes.send_replace("clients");
+        Some(WsGuard {
+            state: self.clone(),
+            peer,
+        })
+    }
+
+    fn remote_count(&self) -> usize {
+        let now = Instant::now();
+        let mut active = HashSet::new();
+        {
+            let mut http = self.http_clients.lock().unwrap();
+            http.retain(|_, seen| now.saturating_duration_since(*seen) < CLIENT_TTL);
+            active.extend(http.keys().copied());
+        }
+        {
+            let ws = self.ws_clients.lock().unwrap();
+            active.extend(ws.keys().copied());
+        }
+        active.len()
+    }
+
+    fn snapshot(&self) -> Value {
         let mut revision = self.revision.lock().unwrap();
         *revision += 1;
-        let clients = self.clients.load(Ordering::SeqCst);
-        let mut snapshot = json!({"instanceId":self.instance,"revision":*revision,
-            "agy":if desktop {self.hub.desktop_snapshot()} else {self.hub.snapshot()},
-            "clients":{"remote":clients},"tunnel":self.tunnel.snapshot(desktop)});
-        if desktop {
-            let discovery = self.discover(false);
-            snapshot["agyPath"] = json!(discovery.agy);
-            snapshot["devtunnelAvailable"] = json!(discovery.devtunnel.is_some());
-        }
-        snapshot
+        let discovery = self.discover(false);
+        json!({
+            "instanceId": self.instance,
+            "revision": *revision,
+            "agyPath": discovery.agy,
+            "devtunnelAvailable": discovery.devtunnel.is_some(),
+            "hub": self.hub.snapshot(),
+            "clients": { "remote": self.remote_count() },
+            "tunnel": self.tunnel.snapshot(true),
+        })
     }
+
     fn rotate(&self) -> Result<()> {
         self.tunnel.rotate_token()?;
-        let session = self.hub.session();
-        self.attachments.lock().clear_drafts(&session);
+        self.http_clients.lock().unwrap().clear();
+        self.changes.send_replace("clients");
         Ok(())
     }
+
     fn stop(&self) {
         if self.shutdown.send_replace(true) {
             return;
         }
+        self.hub.stop();
         self.tunnel.stop();
-        self.hub.shutdown();
-        self.attachments.lock().sweep();
     }
-    async fn events(self: Arc<Self>, emit: impl Fn(Value)) {
+
+    async fn events(self: Arc<Self>, mut on_desktop: impl FnMut(Value) + Send + 'static) {
         let mut changes = self.changes.subscribe();
-        changes.mark_changed();
         let mut shutdown = self.shutdown.subscribe();
+        on_desktop(self.snapshot());
         loop {
             tokio::select! {
-                _=shutdown.wait_for(|v|*v)=>break,
-                _=changes.changed()=>{}
+                _ = shutdown.changed() => break,
+                res = changes.changed() => if res.is_err() { break },
             }
-            tokio::time::sleep(Duration::from_millis(40)).await;
-            let kind = *changes.borrow_and_update();
-            if self.frames.receiver_count() > 0 {
-                let frame = json!({"type":kind,"snapshot":self.snapshot(false)}).to_string();
-                self.frames.send_replace(Some(frame.into()));
-            }
-            emit(self.snapshot(true));
+            on_desktop(self.snapshot());
         }
     }
+
     async fn maintain(self: Arc<Self>) {
         let mut shutdown = self.shutdown.subscribe();
+        let mut ticks = tokio::time::interval(Duration::from_secs(60));
+        ticks.tick().await;
         loop {
             tokio::select! {
-                _=shutdown.wait_for(|v|*v)=>break,
-                _=tokio::time::sleep(Duration::from_secs(60))=>{}
-            }
-            let state = self.clone();
-            if let Err(err) = tokio::task::spawn_blocking(move || {
-                state.hub.refresh_account();
-                if let Some(home) = dirs::home_dir() {
-                    let roaming = std::env::var_os("APPDATA")
-                        .map(PathBuf::from)
-                        .or_else(dirs::config_dir);
-                    state.hub.sync_projects(discovery::app_workspace_projects(
-                        &home,
-                        roaming.as_deref(),
-                    ));
+                _ = shutdown.changed() => break,
+                _ = ticks.tick() => {
+                    let ips = tunnel::interfaces();
+                    if let Some(&first) = ips.first() {
+                        self.tunnel.set_ip(first);
+                    }
+                    *self.ips.lock().unwrap() = ips;
+                    self.discover(true);
+                    self.changes.send_replace("discovery");
                 }
-                state.discover(true);
-                state.changes.send_replace("discovery");
-                state.attachments.lock().sweep();
-                let ips = tunnel::interfaces();
-                state
-                    .tunnel
-                    .set_ip(ips.first().copied().unwrap_or(Ipv4Addr::LOCALHOST));
-                *state.ips.lock().unwrap() = ips;
-            })
-            .await
-            {
-                eprintln!("网关维护失败 {err}");
             }
         }
     }
 }
 
 type Desktop<'a> = State<'a, Arc<AppState>>;
-type CommandResult = std::result::Result<Value, String>;
-impl From<Error> for String {
-    fn from(e: Error) -> Self {
-        e.message
-    }
-}
+type CommandResult<T = Value> = std::result::Result<T, String>;
 
 #[tauri::command]
-fn get_desktop_snapshot(state: Desktop<'_>) -> Value {
-    state.snapshot(true)
+fn get_desktop_snapshot(state: Desktop<'_>) -> CommandResult {
+    Ok(state.snapshot())
 }
 #[tauri::command]
-async fn get_qr_data_url(state: Desktop<'_>) -> std::result::Result<String, String> {
-    Ok(tunnel::qr_data_url(&state.tunnel.pairing_url())?)
+fn get_qr_data_url(state: Desktop<'_>) -> CommandResult<String> {
+    tunnel::qr_data_url(&state.tunnel.pairing_url()).map_err(|e| e.message)
 }
 #[tauri::command]
-async fn connect_agy(state: Desktop<'_>) -> CommandResult {
-    state
-        .hub
-        .change(Change::Connect(state.discover(true).agy, String::new()))
-        .await?;
-    Ok(state.snapshot(true))
+async fn restart_hub(state: Desktop<'_>) -> CommandResult {
+    let agy = state.discover(true).agy;
+    state.hub.start(agy).map_err(|e| e.message)?;
+    Ok(state.snapshot())
 }
 #[tauri::command]
-fn disconnect_agy(state: Desktop<'_>) -> CommandResult {
-    state.hub.disconnect()?;
-    Ok(state.snapshot(true))
+fn reload_hub(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
+    if let (Some(port), Some(wv)) = (state.hub.port(), app.get_webview("hub")) {
+        let url = format!("http://127.0.0.1:{port}/")
+            .parse()
+            .map_err(|e: url::ParseError| e.to_string())?;
+        wv.navigate(url).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 #[tauri::command]
-fn resolve_permission(state: Desktop<'_>, id: String, option_id: Option<String>) -> CommandResult {
-    state.hub.resolve_permission(&id, option_id.as_deref())?;
-    Ok(state.snapshot(true))
+fn open_pairing_window(app: AppHandle) -> CommandResult<()> {
+    if let Some(win) = app.get_webview_window("pairing") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    WebviewWindowBuilder::new(&app, "pairing", WebviewUrl::App("pairing.html".into()))
+        .title("Agy Up · 扫码连接")
+        .inner_size(396.0, 460.0)
+        .min_inner_size(360.0, 440.0)
+        .resizable(true)
+        .center()
+        .background_color(tauri::window::Color(0xF6, 0xF7, 0xF9, 0xFF))
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(())
 }
 #[tauri::command]
 fn rotate_pairing(state: Desktop<'_>) -> CommandResult {
-    state.rotate()?;
-    Ok(state.snapshot(true))
+    state.rotate().map_err(|e| e.message)?;
+    Ok(state.snapshot())
 }
 #[tauri::command]
 async fn start_devtunnel(state: Desktop<'_>, provider: Option<String>) -> CommandResult {
+    let github = provider
+        .as_deref()
+        .is_some_and(|p| p.eq_ignore_ascii_case("github"));
     state
         .tunnel
-        .start_devtunnel(
-            state.discover(true).devtunnel,
-            provider.as_deref() == Some("github"),
-        )
-        .await?;
-    Ok(state.snapshot(true))
+        .start_devtunnel(state.discover(true).devtunnel, github)
+        .await
+        .map_err(|e| e.message)?;
+    Ok(state.snapshot())
 }
 #[tauri::command]
-fn stop_tunnel(state: Desktop<'_>) -> Value {
+fn stop_tunnel(state: Desktop<'_>) -> CommandResult {
     state.tunnel.stop();
-    state.snapshot(true)
+    Ok(state.snapshot())
 }
 #[tauri::command]
 async fn logout_devtunnel(state: Desktop<'_>) -> CommandResult {
     state
         .tunnel
         .logout_devtunnel(state.discover(true).devtunnel)
-        .await?;
-    Ok(state.snapshot(true))
+        .await
+        .map_err(|e| e.message)?;
+    Ok(state.snapshot())
+}
+
+fn layout_child_webviews(window: &tauri::Window, size: PhysicalSize<u32>, scale: f64) {
+    let bar_h = (TOOLBAR_HEIGHT * scale).round().max(1.0) as u32;
+    let bar_h = bar_h.min(size.height);
+    let hub_h = size.height.saturating_sub(bar_h);
+    let app = window.app_handle();
+    if let Some(toolbar) = app.get_webview("toolbar") {
+        let _ = toolbar.set_position(PhysicalPosition::new(0i32, 0i32));
+        let _ = toolbar.set_size(PhysicalSize::new(size.width, bar_h));
+    }
+    if let Some(hub) = app.get_webview("hub") {
+        let _ = hub.set_position(PhysicalPosition::new(0i32, bar_h as i32));
+        let _ = hub.set_size(PhysicalSize::new(size.width, hub_h));
+    }
 }
 
 fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let port = std::env::var("AGY_UP_PORT")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "3188".into())
-        .parse::<u16>()
+    let port: u16 = std::env::var("AGY_UP_PORT")
+        .unwrap_or_else(|_| "3188".into())
+        .parse()
         .ok()
         .filter(|p| *p > 0)
         .ok_or("无效的网关端口")?;
@@ -294,32 +360,88 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
     listener.set_nonblocking(true)?;
     let home = dirs::home_dir().ok_or("无法定位用户目录")?;
-    let roaming = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .or_else(dirs::config_dir);
-    let app_projects = discovery::app_workspace_projects(&home, roaming.as_deref());
-    let cwd = std::env::var("AGY_UP_CWD")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .or_else(|| app_projects.first().cloned())
-        .unwrap_or_else(|| home.to_string_lossy().into_owned());
-    let local = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .or_else(dirs::data_local_dir)
-        .ok_or("无法定位附件目录")?;
     let state = AppState::new(
         port,
         app.path().resource_dir()?,
         home.join(".gemini/agy-up"),
-        local.join("AgyUp/attachments"),
-        cwd,
     )?;
-    state.hub.sync_projects(app_projects);
     app.manage(state.clone());
-    let window = app.handle().clone();
+
+    // Build main native window with two isolated child webviews:
+    // - "toolbar" (trusted, top 40px, Tauri capabilities enabled)
+    // - "hub" (untrusted agy --hub web UI, zero Tauri capabilities)
+    let main_win = WindowBuilder::new(app, "main")
+        .title("Agy Up")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(900.0, 600.0)
+        .resizable(true)
+        .center()
+        .background_color(tauri::window::Color(0xF6, 0xF7, 0xF9, 0xFF))
+        .build()?;
+
+    let size = main_win.inner_size()?;
+    let scale = main_win.scale_factor().unwrap_or(1.0);
+    let bar_h = (TOOLBAR_HEIGHT * scale).round().max(1.0) as u32;
+    let hub_h = size.height.saturating_sub(bar_h);
+
+    main_win.add_child(
+        WebviewBuilder::new("toolbar", WebviewUrl::App("desktop.html".into())),
+        PhysicalPosition::new(0i32, 0i32),
+        PhysicalSize::new(size.width, bar_h),
+    )?;
+    main_win.add_child(
+        WebviewBuilder::new("hub", WebviewUrl::App("loading.html".into())),
+        PhysicalPosition::new(0i32, bar_h as i32),
+        PhysicalSize::new(size.width, hub_h),
+    )?;
+
+    let win_ref = main_win.clone();
+    let app_for_close = app.handle().clone();
+    main_win.on_window_event(move |event| match event {
+        WindowEvent::Resized(new_size) => {
+            let scale = win_ref.scale_factor().unwrap_or(1.0);
+            layout_child_webviews(&win_ref, *new_size, scale);
+        }
+        WindowEvent::ScaleFactorChanged {
+            scale_factor,
+            new_inner_size,
+            ..
+        } => {
+            layout_child_webviews(&win_ref, *new_inner_size, *scale_factor);
+        }
+        WindowEvent::CloseRequested { .. } => {
+            app_for_close.exit(0);
+        }
+        _ => {}
+    });
+
+    let handle_for_events = app.handle().clone();
+    let mut navigated_url: Option<String> = None;
     tauri::async_runtime::spawn(state.clone().events(move |snapshot| {
-        let _ = window.emit_to("main", "desktop-snapshot", snapshot);
+        if let Some(url_str) = snapshot["hub"]["url"].as_str() {
+            if navigated_url.as_deref() != Some(url_str) {
+                if let (Ok(parsed), Some(wv)) = (
+                    url_str.parse::<url::Url>(),
+                    handle_for_events.get_webview("hub"),
+                ) {
+                    if wv.navigate(parsed).is_ok() {
+                        navigated_url = Some(url_str.to_owned());
+                    }
+                }
+            }
+        } else if navigated_url.is_some() {
+            navigated_url = None;
+        }
+        let _ = handle_for_events.emit_to("toolbar", "desktop-snapshot", &snapshot);
+        let _ = handle_for_events.emit_to("pairing", "desktop-snapshot", &snapshot);
     }));
+
+    // Auto-start `agy --hub` inside Tokio runtime after events subscriber is attached.
+    let state_for_hub = state.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = state_for_hub.hub.start(state_for_hub.discover(false).agy);
+    });
+
     tauri::async_runtime::spawn(state.clone().maintain());
     let path = state.discover(false).devtunnel;
     let tunnel = state.tunnel.clone();
@@ -328,7 +450,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     });
     let handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = http::serve(listener, state).await {
+        if let Err(e) = proxy::serve(listener, state).await {
             eprintln!("网关已停止 {e}");
             handle.exit(1);
         }
@@ -341,9 +463,9 @@ fn updater_enabled(config: Option<&Value>) -> bool {
         .and_then(|v| v["pubkey"].as_str())
         .is_some_and(|key| !key.trim().is_empty())
 }
+
 pub fn run() {
     let mut context = tauri::generate_context!();
-    // Keep the console on the local Tauri origin even in a plain cargo build.
     context.config_mut().build.dev_url = None;
     if context.assets().get(&"desktop.html".into()).is_none() {
         context.set_assets(Box::new(assets::Web));
@@ -359,9 +481,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_desktop_snapshot,
             get_qr_data_url,
-            connect_agy,
-            disconnect_agy,
-            resolve_permission,
+            restart_hub,
+            reload_hub,
+            open_pairing_window,
             rotate_pairing,
             start_devtunnel,
             stop_tunnel,

@@ -1,7 +1,7 @@
 [package]
 name = "agy-up"
-version = "0.2.4"
-description = "Agy Up - Antigravity remote gateway & desktop companion"
+version = "0.3.0"
+description = "Agy Up - Antigravity Hub desktop wrapper & remote gateway"
 authors = ["so11y"]
 edition = "2021"
 
@@ -13,12 +13,15 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["ws"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+tokio-tungstenite = "0.29"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,7 +29,6 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 rand = "0.8"
 subtle = "2"
-chrono = { version = "0.4", features = ["serde"] }
 qrcode = { version = "0.14", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 rust-embed = "8"

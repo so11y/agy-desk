@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <link rel="icon" type="image/png" href="/assets/icon.png" />
+  <title>Agy Up · 远程配对</title>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <img src="/assets/icon.png" alt="Agy Up" class="logo" />
+      <div>
+        <h1>Agy Up</h1>
+        <p>请输入电脑端配对码，或直接扫描二维码打开</p>
+      </div>
+    </div>
+
+    <form id="pair-form" class="form" novalidate>
+      <label for="token-input">配对码</label>
+      <input
+        id="token-input"
+        name="token"
+        type="password"
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="粘贴链接中的 token"
+        required
+      />
+      <div id="pair-error" class="error" role="alert" hidden></div>
+      <button id="pair-submit" type="submit">验证并进入工作台</button>
+    </form>
+  </main>
+  <script type="module" src="/src/pair/main.ts"></script>
+</body>
+</html>

@@ -3,7 +3,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::Path,
-    time::SystemTime,
 };
 
 pub fn is_link(meta: &fs::Metadata) -> bool {
@@ -23,34 +22,6 @@ pub fn check_dir(path: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if !meta.is_dir() || is_link(&meta) {
         return Err(io::Error::other("目录不能是链接或联接点"));
-    }
-    Ok(())
-}
-
-// Reject remote paths before any metadata lookup. Check from the drive root
-// downwards so no lookup traverses an unchecked junction.
-pub fn check_local_dir(path: &Path) -> io::Result<()> {
-    if !path.is_absolute() {
-        return Err(io::Error::other("需要本机绝对路径"));
-    }
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-        let Some(Component::Prefix(prefix)) = path.components().next() else {
-            return Err(io::Error::other("无效的盘符"));
-        };
-        let Prefix::Disk(drive) = prefix.kind() else {
-            return Err(io::Error::other("不支持网络或设备路径"));
-        };
-        let root = [drive as u16, 58, 92, 0];
-        // SAFETY: root is a NUL-terminated drive root.
-        if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3 | 5 | 6) {
-            return Err(io::Error::other("不支持网络驱动器"));
-        }
-    }
-    for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        check_dir(dir)?;
     }
     Ok(())
 }
@@ -78,68 +49,6 @@ pub fn ensure_dir(path: &Path) -> io::Result<()> {
         }
         res => res,
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Identity(pub u64, pub u64);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stat {
-    pub id: Identity,
-    pub links: u64,
-    pub modified: SystemTime,
-    pub size: u64,
-}
-
-pub fn stat(file: &File) -> io::Result<Stat> {
-    let meta = file.metadata()?;
-    if is_link(&meta) {
-        return Err(io::Error::other("不允许重解析点"));
-    }
-    #[cfg(windows)]
-    let (id, links) = {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::*;
-        // SAFETY: file owns the handle and the API initializes the whole structure on success.
-        let mut info = std::mem::MaybeUninit::uninit();
-        let info = unsafe {
-            if GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            info.assume_init()
-        };
-        (
-            Identity(
-                info.dwVolumeSerialNumber as u64,
-                (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
-            ),
-            u64::from(info.nNumberOfLinks),
-        )
-    };
-    #[cfg(unix)]
-    let (id, links) = {
-        use std::os::unix::fs::MetadataExt;
-        (Identity(meta.dev(), meta.ino()), meta.nlink())
-    };
-    Ok(Stat {
-        id,
-        links,
-        modified: meta.modified()?,
-        size: meta.len(),
-    })
-}
-
-pub fn dir_id(path: &Path) -> io::Result<Identity> {
-    check_dir(path)?;
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::*;
-        opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    Ok(stat(&opts.open(path)?)?.id)
 }
 
 pub fn open_regular(path: &Path) -> io::Result<File> {

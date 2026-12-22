@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { RefreshCw } from 'lucide-react';
 import { copyTextReliable } from '../shared/clipboard';
-import type { PanelProps } from './DesktopApp';
+import type { PanelProps } from './types';
 
 export function PairingPanel({ snapshot, call, flash }: PanelProps) {
   const tunnelState = snapshot?.tunnel;
