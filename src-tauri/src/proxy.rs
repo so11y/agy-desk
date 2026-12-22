@@ -239,6 +239,16 @@ impl Context {
         )
     }
 
+    fn set_pairing_cookies(&self, state: &AppState, response: &mut Response, token: &str) {
+        let headers = response.headers_mut();
+        headers.append(SET_COOKIE, self.cookie(token).parse().unwrap());
+        if let Some((_, Some(csrf))) = state.hub.target() {
+            if let Ok(val) = HeaderValue::from_str(&self.hub_csrf_cookie(&csrf)) {
+                headers.append(SET_COOKIE, val);
+            }
+        }
+    }
+
     fn desktop(state: &AppState, req: &Request) -> Result<Self> {
         let uri = req.uri();
         if uri.scheme().is_some()
@@ -484,9 +494,7 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
             return Err(Error::new(401, "配对码无效或已刷新"));
         }
         let mut response = json_response(StatusCode::OK, json!({"ok": true}));
-        response
-            .headers_mut()
-            .insert(SET_COOKIE, ctx.cookie(token).parse().unwrap());
+        ctx.set_pairing_cookies(&state, &mut response, token);
         return Ok(response);
     }
 
@@ -497,18 +505,13 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
                 let mut resp = (
                     StatusCode::FOUND,
                     [
-                        (LOCATION, "/".to_owned()),
-                        (CACHE_CONTROL, "no-store".into()),
-                        (REFERRER_POLICY, "no-referrer".into()),
-                        (SET_COOKIE, ctx.cookie(&token)),
+                        (LOCATION, "/"),
+                        (CACHE_CONTROL, "no-store"),
+                        (REFERRER_POLICY, "no-referrer"),
                     ],
                 )
                     .into_response();
-                if let Some((_, Some(csrf))) = state.hub.target() {
-                    if let Ok(val) = HeaderValue::from_str(&ctx.hub_csrf_cookie(&csrf)) {
-                        resp.headers_mut().append(SET_COOKIE, val);
-                    }
-                }
+                ctx.set_pairing_cookies(&state, &mut resp, &token);
                 return Ok(resp);
             }
         }
@@ -554,7 +557,10 @@ async fn proxy_http(
 ) -> Result<Response> {
     let hub_host = format!("127.0.0.1:{hub_port}");
     let hub_origin = format!("http://{hub_host}");
-    let bootstrap = req.method() == Method::GET && req.uri().path() == "/" && hub_csrf.is_some();
+    let path = req.uri().path();
+    let bootstrap = req.method() == Method::GET
+        && (path == "/" || path.starts_with("/c/"))
+        && hub_csrf.is_some();
     let pq = req
         .uri()
         .path_and_query()
@@ -578,13 +584,16 @@ async fn proxy_http(
             || *name == REFERER
             || *name == COOKIE
             || *name == AUTHORIZATION
-            || (bootstrap && *name == ACCEPT_ENCODING)
+            || (bootstrap && (*name == IF_NONE_MATCH || *name == IF_MODIFIED_SINCE))
         {
             continue;
         }
         out_headers.append(name.clone(), value.clone());
     }
     out_headers.insert(HOST, HeaderValue::from_str(&hub_host).unwrap());
+    if bootstrap {
+        out_headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("identity"));
+    }
     if parts.headers.contains_key(ORIGIN) {
         out_headers.insert(ORIGIN, HeaderValue::from_str(&hub_origin).unwrap());
     }
@@ -626,7 +635,8 @@ async fn proxy_http(
     let headers = builder.headers_mut().unwrap();
     for (name, value) in &resp_parts.headers {
         if is_hop_by_hop(name, &resp_conn_tokens)
-            || (inject_csrf.is_some() && *name == CONTENT_LENGTH)
+            || (inject_csrf.is_some()
+                && (*name == CONTENT_LENGTH || *name == ETAG || *name == LAST_MODIFIED))
         {
             continue;
         }
@@ -665,6 +675,7 @@ async fn proxy_http(
     }
 
     if let Some(csrf) = inject_csrf {
+        headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
         if let Ok(v) = HeaderValue::from_str(&ctx.hub_csrf_cookie(csrf)) {
             headers.append(SET_COOKIE, v);
         }

@@ -303,7 +303,7 @@ async fn start_devtunnel(state: Desktop<'_>, provider: Option<String>) -> Comman
 }
 #[tauri::command]
 fn stop_tunnel(state: Desktop<'_>) -> CommandResult {
-    state.tunnel.stop();
+    state.tunnel.switch_to_lan().map_err(|e| e.message)?;
     Ok(state.snapshot())
 }
 #[tauri::command]
@@ -364,7 +364,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     let path = state.discover(false).devtunnel;
     let tunnel = state.tunnel.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = tunnel.check_devtunnel_auth(path.as_deref(), 0).await;
+        let _ = tunnel.restore_on_startup(path).await;
     });
     let desktop_state = state.clone();
     tauri::async_runtime::spawn(async move {

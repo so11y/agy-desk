@@ -31,7 +31,11 @@ form?.addEventListener('submit', async (event) => {
       body: JSON.stringify({ token }),
     });
     if (res.ok) {
-      window.location.replace('/');
+      if (window.location.pathname === '/__agy_up/pair') {
+        window.location.replace('/');
+      } else {
+        window.location.reload();
+      }
       return;
     }
     let message = '配对码无效或已刷新';

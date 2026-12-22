@@ -27,6 +27,7 @@ use tokio::{
 
 const PAIRING: &str = "agy-up-pairing.json";
 const TUNNEL: &str = "agy-up-tunnel.json";
+const PREFS: &str = "agy-up-prefs.json";
 const MISSING: &str = "未检测到内置 devtunnel.exe";
 const EXPIRED: &str = "隧道登录已过期，请重新登录";
 const CANCELLED: &str = "隧道操作已取消";
@@ -465,6 +466,25 @@ impl Tunnel {
         self.notify();
     }
 
+    pub fn switch_to_lan(&self) -> Result<u64> {
+        let mut s = self.lock();
+        s.reset();
+        self.notify();
+        storage::save_json(&self.dir.join(PREFS), &json!({"mode":"lan"}))?;
+        Ok(s.generation)
+    }
+
+    fn mark_running(&self, s: &mut Inner, url: String) {
+        if s.status != "running" {
+            s.error = storage::save_json(&self.dir.join(PREFS), &json!({"mode":"devtunnel"}))
+                .err()
+                .map(|e| format!("无法保存公网模式：{e}"));
+        }
+        s.public = Some(url);
+        s.status = "running";
+        self.notify();
+    }
+
     // A cancelled operation drops its job, including any blocked CLI command.
     async fn output(&self, path: &Path, op: u64, args: &[&str], seconds: u64) -> Result<Output> {
         let (mut child, _job, mut stop) = {
@@ -499,7 +519,24 @@ impl Tunnel {
         Ok(output)
     }
 
-    pub async fn check_devtunnel_auth(&self, path: Option<&Path>, op: u64) -> Result<()> {
+    pub async fn restore_on_startup(&self, path: Option<PathBuf>) -> Result<()> {
+        self.check_devtunnel_auth(path.as_deref(), 0).await?;
+        if let Some(path) = path {
+            self.restore_after_auth(path).await?;
+        }
+        Ok(())
+    }
+
+    async fn restore_after_auth(&self, path: PathBuf) -> Result<()> {
+        let prefs = storage::read_json(&self.dir.join(PREFS)).unwrap_or_default();
+        if prefs.is_some_and(|p| p["mode"] == "devtunnel") && self.current(0)?.auth.logged_in {
+            // Keep the startup generation so any user action supersedes this launch.
+            self.launch(path, 0).await?;
+        }
+        Ok(())
+    }
+
+    async fn check_devtunnel_auth(&self, path: Option<&Path>, op: u64) -> Result<()> {
         self.current(op)?.auth = Auth::new("checking");
         self.notify();
         let auth = if let Some(path) = path {
@@ -519,15 +556,7 @@ impl Tunnel {
         Ok(())
     }
     pub async fn logout_devtunnel(&self, path: Option<PathBuf>) -> Result<()> {
-        let op = {
-            let mut s = self.lock();
-            if s.auth.status == "checking" {
-                return Err(Error::conflict("正在检查隧道登录状态"));
-            }
-            s.reset();
-            self.notify();
-            s.generation
-        };
+        let op = self.switch_to_lan()?;
         let path = path.ok_or_else(|| Error::bad(MISSING))?;
         if !self
             .output(&path, op, &["user", "logout", "-j"], 10)
@@ -884,10 +913,7 @@ impl Tunnel {
                             .filter(|_| lower.contains("ready to accept connections"))
                     });
                     if let Some(url) = url {
-                        s.public = Some(url);
-                        s.status = "running";
-                        s.error = None;
-                        tunnel.notify();
+                        tunnel.mark_running(&mut s, url);
                     }
                 }
             }

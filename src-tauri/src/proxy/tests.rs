@@ -290,7 +290,15 @@ async fn pairing_gate_and_host_origin_checks() {
         .unwrap();
     let resp = send_raw(post_ok).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    assert!(resp.headers().contains_key(SET_COOKIE));
+    let cookies = resp.headers().get_all(SET_COOKIE);
+    assert!(cookies.iter().any(|v| v
+        .to_str()
+        .unwrap()
+        .starts_with(&format!("agy_up_token={token};"))));
+    assert!(cookies.iter().any(|v| v
+        .to_str()
+        .unwrap()
+        .starts_with("csrfToken=mock-csrf-token;")));
 
     state.stop();
 }
@@ -436,6 +444,76 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     let resp = send_raw(bad_desk_post).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
+    state.stop();
+}
+
+#[tokio::test]
+async fn spa_entries_fetch_fresh_identity_html_and_leave_static_assets_cacheable() {
+    const MODIFIED: &str = "Wed, 21 Oct 2015 07:28:00 GMT";
+    let hub = Router::new().fallback(|req: AxumRequest| async move {
+        let headers = req.headers();
+        let (mime, body) = match req.uri().path_and_query().unwrap().as_str() {
+            "/" | "/c/chat?project=demo" => {
+                assert_eq!(headers[ACCEPT_ENCODING], "identity");
+                assert_eq!(headers.get_all(ACCEPT_ENCODING).iter().count(), 1);
+                assert!(!headers.contains_key(IF_NONE_MATCH));
+                assert!(!headers.contains_key(IF_MODIFIED_SINCE));
+                ("text/html; charset=utf-8", BOOTSTRAP)
+            }
+            "/main.js?v=123" => {
+                assert_eq!(headers[ACCEPT_ENCODING], "gzip, br");
+                assert_eq!(headers[IF_NONE_MATCH], "\"old\"");
+                assert_eq!(headers[IF_MODIFIED_SINCE], MODIFIED);
+                ("text/javascript", "console.log(1)")
+            }
+            other => panic!("unexpected request to {other}"),
+        };
+        (
+            [
+                (CONTENT_TYPE, mime),
+                (CACHE_CONTROL, "public, max-age=3600"),
+                (ETAG, "\"new\""),
+                (LAST_MODIFIED, MODIFIED),
+            ],
+            body,
+        )
+    });
+    let hub_port = serve_mock(hub).await;
+    let (_dir, state, port, _, token) = spawn_proxy(Some(hub_port)).await;
+    let request = |path: &str| {
+        axum::http::Request::get(format!("http://127.0.0.1:{port}{path}"))
+            .header(COOKIE, format!("agy_up_token={token}"))
+            .header(ACCEPT_ENCODING, "gzip, br")
+            .header(IF_NONE_MATCH, "\"old\"")
+            .header(IF_MODIFIED_SINCE, MODIFIED)
+            .body(Body::empty())
+            .unwrap()
+    };
+    for path in ["/", "/c/chat?project=demo"] {
+        let resp = send_raw(request(path)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let headers = resp.headers();
+        assert_eq!(headers[CACHE_CONTROL], "no-store");
+        assert_eq!(headers.get_all(CACHE_CONTROL).iter().count(), 1);
+        assert!(!headers.contains_key(ETAG));
+        assert!(!headers.contains_key(LAST_MODIFIED));
+        assert!(headers[SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .starts_with("csrfToken=mock-csrf-token;"));
+        let body = axum::body::to_bytes(Body::new(resp.into_body()), 1024)
+            .await
+            .unwrap();
+        assert!(std::str::from_utf8(&body)
+            .unwrap()
+            .contains(r#"window.__APP_CONFIG__={"csrfToken":"mock-csrf-token"}"#));
+    }
+    let resp = send_raw(request("/main.js?v=123")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[CACHE_CONTROL], "public, max-age=3600");
+    assert_eq!(resp.headers()[ETAG], "\"new\"");
+    assert_eq!(resp.headers()[LAST_MODIFIED], MODIFIED);
+    assert!(!resp.headers().contains_key(SET_COOKIE));
     state.stop();
 }
 

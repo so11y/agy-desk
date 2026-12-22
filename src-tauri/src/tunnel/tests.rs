@@ -1,6 +1,98 @@
 use super::*;
 
 #[test]
+fn shutdown_preserves_public_preference_and_explicit_lan_clears_it() {
+    let dir = crate::fixture();
+    let prefs = dir.path().join(PREFS);
+    let t = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
+    t.mark_running(&mut t.lock(), "https://demo-3188.test.devtunnels.ms".into());
+    t.stop();
+    assert_eq!(t.snapshot()["mode"], "lan");
+    assert_eq!(
+        storage::read_json(&prefs).unwrap().unwrap()["mode"],
+        "devtunnel"
+    );
+
+    let restarted = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
+    restarted.switch_to_lan().unwrap();
+    assert_eq!(storage::read_json(&prefs).unwrap().unwrap()["mode"], "lan");
+}
+
+#[tokio::test]
+async fn logout_clears_public_preference_even_if_cli_is_missing() {
+    let dir = crate::fixture();
+    let t = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
+    t.mark_running(&mut t.lock(), "https://demo-3188.test.devtunnels.ms".into());
+    assert_eq!(t.logout_devtunnel(None).await.unwrap_err().message, MISSING);
+    assert_eq!(t.snapshot()["mode"], "lan");
+    assert_eq!(
+        storage::read_json(&dir.path().join(PREFS))
+            .unwrap()
+            .unwrap()["mode"],
+        "lan"
+    );
+}
+
+#[tokio::test]
+async fn startup_ignores_missing_invalid_and_lan_preferences() {
+    let dir = crate::fixture();
+    let prefs = dir.path().join(PREFS);
+    for raw in [
+        None,
+        Some("{"),
+        Some("null"),
+        Some(r#"{"mode":"other"}"#),
+        Some(r#"{"mode":"lan"}"#),
+    ] {
+        if let Some(raw) = raw {
+            fs::write(&prefs, raw).unwrap();
+        }
+        let t = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
+        t.lock().auth = Auth::new("logged_in");
+        t.restore_after_auth(dir.path().join("missing.exe"))
+            .await
+            .unwrap();
+        assert_eq!(t.snapshot()["mode"], "lan");
+        assert_eq!(t.snapshot()["status"], "idle");
+    }
+}
+
+#[tokio::test]
+async fn startup_only_launches_for_current_logged_in_public_preference() {
+    let dir = crate::fixture();
+    let path = dir.path().join("missing.exe");
+    storage::save_json(&dir.path().join(PREFS), &json!({"mode":"devtunnel"})).unwrap();
+    let t = Tunnel::new(3188, dir.path().into(), Ipv4Addr::LOCALHOST).unwrap();
+    assert_eq!(
+        t.restore_on_startup(None).await.unwrap_err().message,
+        MISSING
+    );
+    assert_eq!(t.snapshot()["mode"], "lan");
+    for auth in [Auth::new("logged_out"), Auth::expired()] {
+        t.lock().auth = auth;
+        t.restore_after_auth(path.clone()).await.unwrap();
+        let snap = t.snapshot();
+        assert_eq!(snap["mode"], "lan");
+        assert_eq!(snap["status"], "idle");
+        assert_eq!(snap["devtunnelAuth"]["status"], "logged_out");
+    }
+
+    // A missing executable fails the first persistent-tunnel command deterministically.
+    t.lock().auth = parse_auth(r#"{"userName":"me","accountType":"GitHub"}"#, true);
+    let err = t.restore_after_auth(path.clone()).await.unwrap_err();
+    assert_eq!(err.status, 500);
+    assert_eq!(t.snapshot()["status"], "error");
+    assert_eq!(t.snapshot()["devtunnelAuth"]["status"], "logged_in");
+
+    t.stop();
+    assert_eq!(
+        t.restore_after_auth(path).await.unwrap_err().message,
+        CANCELLED
+    );
+    assert_eq!(t.snapshot()["status"], "idle");
+}
+
+#[test]
 fn pairing_token_rotation_is_persistent_and_atomic() {
     let tmp = crate::fixture();
     let t = Tunnel::new(3188, tmp.path().into(), Ipv4Addr::LOCALHOST).unwrap();
