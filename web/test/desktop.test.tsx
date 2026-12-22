@@ -107,6 +107,19 @@ it('renders Antigravity header, Hub iframe, window controls, and opens AntD QR p
   expect(await screen.findByText('url2')).toBeInTheDocument();
 });
 
+it('keeps dragging and double-click maximize on the header out of the pairing popover', async () => {
+  await start();
+  fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
+  const publicOption = await screen.findByText('公网');
+  fireEvent.mouseDown(publicOption, { button: 0, detail: 1 });
+  fireEvent.mouseDown(publicOption, { button: 0, detail: 2 });
+  expect(mocks.win.startDragging).not.toHaveBeenCalled();
+  expect(mocks.win.toggleMaximize).not.toHaveBeenCalled();
+
+  fireEvent.mouseDown(screen.getByText('Antigravity'), { button: 0, detail: 1 });
+  expect(mocks.win.startDragging).toHaveBeenCalledTimes(1);
+});
+
 it('shows chooser when not logged in and reveals QR after choosing LAN', async () => {
   const { qr } = await start(false);
   await act(async () => {

@@ -10,9 +10,12 @@ use axum::{
     Router,
 };
 use futures_util::{SinkExt, StreamExt};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{Ipv4Addr, SocketAddr};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{connect_async, tungstenite};
+
+const BOOTSTRAP: &str = r#"<html><script>other={"csrfToken":""};</script>
+<script>window.__APP_CONFIG__={"csrfToken":""};</script>hub-ok</html>"#;
 
 async fn spawn_mock_hub() -> u16 {
     let app = Router::new()
@@ -132,10 +135,14 @@ async fn spawn_mock_hub() -> u16 {
                         "frame-ancestors 'self' http://localhost:*",
                     ),
                 ],
-                "<html><script>window.__APP_CONFIG__={\"csrfToken\":\"\"};</script>hub-ok</html>",
+                BOOTSTRAP,
             )
         });
 
+    serve_mock(app).await
+}
+
+async fn serve_mock(app: Router) -> u16 {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -391,7 +398,8 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
             .to_vec(),
     )
     .unwrap();
-    assert!(html.contains("\"csrfToken\":\"mock-csrf-token\""));
+    assert!(html.contains(r#"other={"csrfToken":""}"#));
+    assert!(html.contains(r#"window.__APP_CONFIG__={"csrfToken":"mock-csrf-token"}"#));
 
     // Desktop loopback bridge requires no gateway cookie, injects csrfToken, rewrites frame-ancestors, and survives pairing rotation
     state.rotate().unwrap();
@@ -429,6 +437,114 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     let resp = send_raw(_desktop_port, bad_desk_post).await;
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
+    state.stop();
+}
+
+#[tokio::test]
+async fn non_root_html_passes_through_without_bootstrap_limit_or_rewrite() {
+    let hub = Router::new().route(
+        "/download",
+        get(|headers: HeaderMap| async move {
+            let encoding = header(&headers, "accept-encoding").to_owned();
+            (
+                [
+                    (header::CONTENT_TYPE, "text/html".to_owned()),
+                    (header::ACCEPT_ENCODING, encoding),
+                ],
+                format!("{BOOTSTRAP}{}", "x".repeat(2 * 1024 * 1024)),
+            )
+        }),
+    );
+    let hub_port = serve_mock(hub).await;
+    let (_dir, state, port, _, token) = spawn_proxy(Some(hub_port)).await;
+    let req = axum::http::Request::get(format!("http://127.0.0.1:{port}/download"))
+        .header(ACCEPT, "text/html")
+        .header(ACCEPT_ENCODING, "gzip")
+        .header(COOKIE, format!("agy_up_token={token}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = send_raw(port, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.headers()[ACCEPT_ENCODING], "gzip");
+    assert!(!resp.headers().contains_key(SET_COOKIE));
+    let body = axum::body::to_bytes(Body::new(resp.into_body()), 3 * 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(body.len(), BOOTSTRAP.len() + 2 * 1024 * 1024);
+    assert!(body.starts_with(BOOTSTRAP.as_bytes()));
+    state.stop();
+}
+
+#[tokio::test]
+async fn rotation_ends_idle_remote_http_stream_but_desktop_runs_until_shutdown() {
+    use futures_util::stream;
+    let (resume, gate) = tokio::sync::watch::channel(false);
+    let hub = Router::new().route(
+        "/live",
+        get(move || {
+            let mut gate = gate.clone();
+            async move {
+                let chunks = stream::once(async { Ok::<_, io::Error>("ready") })
+                    .chain(stream::once(async move {
+                        gate.changed().await.unwrap();
+                        Ok("continued")
+                    }))
+                    .chain(stream::pending());
+                Body::from_stream(chunks)
+            }
+        }),
+    );
+    let hub_port = serve_mock(hub).await;
+    let (_dir, state, port, desktop_port, token) = spawn_proxy(Some(hub_port)).await;
+    let token = &token;
+    let open = |port| async move {
+        let req = axum::http::Request::get(format!("http://127.0.0.1:{port}/live"))
+            .header(COOKIE, format!("agy_up_token={token}"))
+            .body(Body::empty())
+            .unwrap();
+        let resp = send_raw(port, req).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let mut stream = Body::new(resp.into_body()).into_data_stream();
+        assert_eq!(stream.next().await.unwrap().unwrap(), "ready");
+        stream
+    };
+    let deadline = Duration::from_secs(2);
+    let mut remote = timeout(deadline, open(port)).await.unwrap();
+    let mut desktop = timeout(deadline, open(desktop_port)).await.unwrap();
+    state.rotate().unwrap();
+    assert!(timeout(deadline, remote.next()).await.unwrap().is_none());
+    resume.send_replace(true);
+    assert_eq!(
+        timeout(deadline, desktop.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap(),
+        "continued"
+    );
+    state.stop();
+    assert!(timeout(deadline, desktop.next()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn echoes_the_subprotocol_selected_by_the_hub() {
+    let hub = Router::new().route(
+        "/protocol",
+        get(
+            |ws: WebSocketUpgrade| async move { ws.protocols(["hub-v2"]).on_upgrade(|_| async {}) },
+        ),
+    );
+    let hub_port = serve_mock(hub).await;
+    let (_dir, state, port, _, token) = spawn_proxy(Some(hub_port)).await;
+    let mut req = format!("ws://127.0.0.1:{port}/protocol")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut()
+        .insert(AUTHORIZATION, format!("Bearer {token}").parse().unwrap());
+    req.headers_mut()
+        .insert(SEC_WEBSOCKET_PROTOCOL, "hub-v1, hub-v2".parse().unwrap());
+    let (_ws, resp) = connect_async(req).await.unwrap();
+    assert_eq!(resp.headers()[SEC_WEBSOCKET_PROTOCOL], "hub-v2");
     state.stop();
 }
 
@@ -475,6 +591,99 @@ async fn proxies_websocket_and_kicks_on_pairing_rotation() {
     state.stop();
 }
 
+#[tokio::test]
+async fn rotation_interrupts_blocked_upstream_write_and_releases_ws_guard() {
+    use tokio::io::AsyncReadExt;
+    use tokio_tungstenite::WebSocketStream;
+
+    let (_dir, state, _, _, _) = spawn_proxy(None).await;
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    let bridge_state = state.clone();
+    let app = Router::new().route(
+        "/",
+        get(move |ws: WebSocketUpgrade| async move {
+            ws.on_upgrade(move |client| async move {
+                let ctx = Context {
+                    client: Some(RemoteClient::PublicTunnel),
+                    version: bridge_state.tunnel.version(),
+                    authenticated: true,
+                    is_desktop: false,
+                    secure: true,
+                };
+                let (socket, stalled) = tokio::io::duplex(1);
+                tx.send(stalled).await.unwrap();
+                let upstream = WebSocketStream::from_raw_socket(
+                    socket,
+                    tungstenite::protocol::Role::Client,
+                    None,
+                )
+                .await;
+                bridge_ws(bridge_state, client, upstream, ctx).await;
+            })
+        }),
+    );
+    let port = serve_mock(app).await;
+    let (mut client, _) = connect_async(format!("ws://127.0.0.1:{port}/"))
+        .await
+        .unwrap();
+    let deadline = Duration::from_secs(2);
+    let mut stalled = timeout(deadline, rx.recv()).await.unwrap().unwrap();
+    client
+        .send(tungstenite::Message::Text("blocked".into()))
+        .await
+        .unwrap();
+    // The first byte proves the bridge is writing. Leave the rest of the frame blocked.
+    timeout(deadline, stalled.read_u8()).await.unwrap().unwrap();
+    assert_eq!(state.remote_count(), 1);
+    let mut changes = state.changes.subscribe();
+    state.rotate().unwrap();
+    let frame = timeout(deadline, client.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(frame, tungstenite::Message::Close(Some(f)) if u16::from(f.code) == 4001));
+    timeout(deadline, async {
+        while state.remote_count() != 0 {
+            changes.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    state.stop();
+}
+
+#[tokio::test]
+async fn counts_authenticated_forwarded_clients_and_excludes_desktop() {
+    let hub_port = spawn_mock_hub().await;
+    let (_dir, state, port, desktop_port, token) = spawn_proxy(Some(hub_port)).await;
+    let request = |port, token: &str, forwarded: &str| {
+        axum::http::Request::get(format!("http://127.0.0.1:{port}/echo"))
+            .header(COOKIE, format!("agy_up_token={token}"))
+            .header("x-forwarded-for", forwarded)
+            .header("x-forwarded-proto", "https")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let resp = send_raw(port, request(port, "invalid", "192.0.2.1")).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    let resp = send_raw(desktop_port, request(desktop_port, "", "192.0.2.1")).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(state.remote_count(), 0);
+    for (forwarded, expected) in [
+        ("192.0.2.1, 127.0.0.1", 1),
+        ("192.0.2.1", 1),
+        ("192.0.2.2", 2),
+        ("", 3),
+        ("invalid", 3),
+    ] {
+        let resp = send_raw(port, request(port, &token, forwarded)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(state.remote_count(), expected);
+    }
+    state.stop();
+}
+
 #[test]
 fn tracks_and_resets_remote_clients() {
     let dir = fixture();
@@ -486,10 +695,12 @@ fn tracks_and_resets_remote_clients() {
     )
     .unwrap();
     assert_eq!(state.remote_count(), 0);
-    state.record_client(IpAddr::V4(Ipv4Addr::LOCALHOST));
-    assert_eq!(state.remote_count(), 0);
+    assert_eq!(
+        remote_client(Ipv4Addr::LOCALHOST.into(), &HeaderMap::new(), false),
+        None
+    );
     let phone = SocketAddr::from(([192, 168, 1, 88], 55555)).ip();
-    state.record_client(phone);
+    state.record_client(remote_client(phone, &HeaderMap::new(), false).unwrap());
     assert_eq!(state.remote_count(), 1);
     state.rotate().unwrap();
     assert_eq!(state.remote_count(), 0);

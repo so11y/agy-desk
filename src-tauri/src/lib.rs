@@ -73,17 +73,23 @@ fn fixture() -> tempfile::TempDir {
     tempfile::tempdir_in(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target")).unwrap()
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum RemoteClient {
+    Ip(IpAddr),
+    PublicTunnel,
+}
+
 struct WsGuard {
     state: Arc<AppState>,
-    peer: IpAddr,
+    client: RemoteClient,
 }
 impl Drop for WsGuard {
     fn drop(&mut self) {
         let mut ws = self.state.ws_clients.lock().unwrap();
-        if let Some(count) = ws.get_mut(&self.peer) {
+        if let Some(count) = ws.get_mut(&self.client) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                ws.remove(&self.peer);
+                ws.remove(&self.client);
             }
         }
         drop(ws);
@@ -103,8 +109,8 @@ struct AppState {
     ips: Mutex<Vec<Ipv4Addr>>,
     instance: String,
     revision: Mutex<u64>,
-    http_clients: Mutex<HashMap<IpAddr, Instant>>,
-    ws_clients: Mutex<HashMap<IpAddr, usize>>,
+    http_clients: Mutex<HashMap<RemoteClient, Instant>>,
+    ws_clients: Mutex<HashMap<RemoteClient, usize>>,
     changes: Changes,
     shutdown: watch::Sender<bool>,
 }
@@ -147,16 +153,13 @@ impl AppState {
         self.discovery.lock().unwrap().clone()
     }
 
-    fn record_client(&self, peer: IpAddr) {
-        if peer.is_loopback() || peer.is_unspecified() {
-            return;
-        }
+    fn record_client(&self, client: RemoteClient) {
         let now = Instant::now();
         let notify = {
             let mut map = self.http_clients.lock().unwrap();
             map.retain(|_, seen| now.saturating_duration_since(*seen) < CLIENT_TTL);
             let prev_len = map.len();
-            map.insert(peer, now);
+            map.insert(client, now);
             map.len() != prev_len
         };
         if notify {
@@ -164,19 +167,16 @@ impl AppState {
         }
     }
 
-    fn track_ws(self: &Arc<Self>, peer: IpAddr) -> Option<WsGuard> {
-        if peer.is_loopback() || peer.is_unspecified() {
-            return None;
-        }
+    fn track_ws(self: &Arc<Self>, client: RemoteClient) -> WsGuard {
         {
             let mut ws = self.ws_clients.lock().unwrap();
-            *ws.entry(peer).or_insert(0) += 1;
+            *ws.entry(client).or_insert(0) += 1;
         }
         self.changes.send_replace("clients");
-        Some(WsGuard {
+        WsGuard {
             state: self.clone(),
-            peer,
-        })
+            client,
+        }
     }
 
     fn remote_count(&self) -> usize {
@@ -255,9 +255,7 @@ impl AppState {
                 _ = shutdown.changed() => break,
                 _ = ticks.tick() => {
                     let ips = tunnel::interfaces();
-                    if let Some(&first) = ips.first() {
-                        self.tunnel.set_ip(first);
-                    }
+                    self.tunnel.set_ip(ips.first().copied().unwrap_or(Ipv4Addr::LOCALHOST));
                     *self.ips.lock().unwrap() = ips;
                     self.discover(true);
                     self.changes.send_replace("discovery");
@@ -296,7 +294,7 @@ async fn start_devtunnel(state: Desktop<'_>, provider: Option<String>) -> Comman
         .is_some_and(|p| p.eq_ignore_ascii_case("github"));
     state
         .tunnel
-        .start_devtunnel(state.discover(true).devtunnel, github)
+        .start_devtunnel(|| state.discover(true).devtunnel, github)
         .await
         .map_err(|e| e.message)?;
     Ok(state.snapshot())

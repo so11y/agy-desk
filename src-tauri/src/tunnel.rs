@@ -224,18 +224,25 @@ impl Auth {
     }
 }
 static TOKEN_EXPIRED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)token\s+refresh\s+failed|(?:token|login)\s+(?:has\s+)?expired").unwrap()
+    Regex::new(r"(?i)token\s+refresh\s+failed|(?:token|login)\s+(?:has\s+)?expired|expired\s+token")
+        .unwrap()
 });
+static LOGGED_OUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)not\s+logged\s+in").unwrap());
+fn auth_rejected(raw: &str) -> bool {
+    static UNAUTHORIZED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)unauthorized|login\s+required|\b401\b").unwrap());
+    TOKEN_EXPIRED.is_match(raw) || LOGGED_OUT.is_match(raw) || UNAUTHORIZED.is_match(raw)
+}
 fn parse_auth(raw: &str, success: bool) -> Auth {
-    static OUT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)not\s+logged\s+in").unwrap());
     static LOGGED_IN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)logged\s+in(?:\s+as\s+(\S+)(?:\s+using\s+([^.\r\n]+))?)?").unwrap()
     });
-    if TOKEN_EXPIRED.is_match(raw) {
+    if TOKEN_EXPIRED.is_match(raw) || !success && auth_rejected(raw) {
         return Auth::expired();
     }
     let v = parse_json(raw);
-    if success && (OUT.is_match(raw) || v["loggedIn"] == false) {
+    if success && (LOGGED_OUT.is_match(raw) || v["loggedIn"] == false) {
         return Auth::new("logged_out");
     }
     let status = if v.is_null() { raw } else { text(&v["status"]) };
@@ -309,6 +316,14 @@ struct Output {
 impl Output {
     fn json(&self) -> Value {
         parse_json(&self.stdout)
+    }
+    fn check_auth(self) -> Result<Self> {
+        if (auth_rejected(&self.stderr) || auth_rejected(&self.stdout))
+            && (!self.ok || !self.json()["error"].is_null())
+        {
+            return Err(Error::new(401, EXPIRED));
+        }
+        Ok(self)
     }
     fn error_detail(&self) -> Option<String> {
         let json = self.json();
@@ -533,26 +548,27 @@ impl Tunnel {
         Ok(())
     }
 
-    pub async fn start_devtunnel(&self, path: Option<PathBuf>, github: bool) -> Result<()> {
-        let (op, already_logged_in) = {
+    pub async fn start_devtunnel(
+        &self,
+        discover: impl FnOnce() -> Option<PathBuf>,
+        github: bool,
+    ) -> Result<()> {
+        let op = {
             let mut s = self.lock();
             if s.auth.status == "logging_in" || s.status == "starting" {
                 return Err(Error::conflict("隧道正在启动"));
             }
-            let logged = s.auth.logged_in;
             s.reset();
             s.mode = "devtunnel";
             s.status = "starting";
-            if !logged {
-                s.auth = Auth::new("checking");
-            }
+            s.auth = Auth::new("checking");
             self.notify();
-            (s.generation, logged)
+            s.generation
         };
-        if !already_logged_in {
-            if let Err(err) = self.check_devtunnel_auth(path.as_deref(), op).await {
-                return self.fail(op, err);
-            }
+        let path = discover();
+        drop(self.current(op)?);
+        if let Err(err) = self.check_devtunnel_auth(path.as_deref(), op).await {
+            return self.fail(op, err);
         }
         let path = match path {
             Some(p) => p,
@@ -573,6 +589,9 @@ impl Tunnel {
     }
     fn fail(&self, op: u64, err: Error) -> Result<()> {
         let mut s = self.current(op)?;
+        if err.status == 401 {
+            s.auth = Auth::expired();
+        }
         s.status = "error";
         s.mode = "lan";
         s.public = None;
@@ -664,7 +683,10 @@ impl Tunnel {
     }
 
     async fn show(&self, path: &Path, op: u64, id: &str) -> Result<Option<Value>> {
-        let out = self.output(path, op, &["show", id, "-j"], 15).await?;
+        let out = self
+            .output(path, op, &["show", id, "-j"], 15)
+            .await?
+            .check_auth()?;
         let t = out.json()["tunnel"].take();
         let anonymous = t["accessControl"].as_array().is_some_and(|list| {
             list.iter()
@@ -687,7 +709,10 @@ impl Tunnel {
             .ok_or_else(|| Error::bad("无法确认当前隧道账号"))?;
         let label = format!("agy-up-p{}", self.port);
         let saved = storage::read_json(&self.dir.join(TUNNEL))?.unwrap_or_default();
-        let out = self.output(path, op, &["list", "-j"], 15).await?;
+        let out = self
+            .output(path, op, &["list", "-j"], 15)
+            .await?
+            .check_auth()?;
         let list = parse_tunnel_list(&out)?;
         // A public ID can be readable after an account switch. Only use IDs
         // enumerated for the current account, with an exact port-specific label.
@@ -738,7 +763,8 @@ impl Tunnel {
                     ],
                     20,
                 )
-                .await?;
+                .await?
+                .check_auth()?;
             let v = created.json();
             let id = v["tunnel"]["tunnelId"]
                 .as_str()
@@ -767,7 +793,8 @@ impl Tunnel {
                     ],
                     20,
                 )
-                .await?;
+                .await?
+                .check_auth()?;
             if !port.ok {
                 return Err(match port.error_detail() {
                     Some(detail) => Error::bad(format!("配置隧道端口失败：{detail}")),
@@ -852,10 +879,7 @@ impl Tunnel {
                         continue;
                     }
                     let lower = clean.to_ascii_lowercase();
-                    expired |= TOKEN_EXPIRED.is_match(&clean)
-                        || ["not logged in", "unauthorized", "login required"]
-                            .iter()
-                            .any(|p| lower.contains(p));
+                    expired |= auth_rejected(&clean);
                     let url = extract_devtunnel_public_url(&clean, tunnel.port).or_else(|| {
                         uri.clone()
                             .filter(|_| lower.contains("ready to accept connections"))

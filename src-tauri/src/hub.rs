@@ -51,15 +51,14 @@ fn read_hub_csrf_token(port: u16, expected_pid: Option<u32>) -> Option<String> {
     let path = discovery_file(port)?;
     let raw = std::fs::read_to_string(path).ok()?;
     let data: Value = serde_json::from_str(&raw).ok()?;
-    if data["httpPort"].as_u64() != Some(u64::from(port)) {
+    hub_csrf_token(&data, port, expected_pid)
+}
+
+fn hub_csrf_token(data: &Value, port: u16, expected_pid: Option<u32>) -> Option<String> {
+    if data["httpPort"].as_u64() != Some(u64::from(port))
+        || expected_pid.is_some_and(|pid| data["pid"].as_u64() != Some(u64::from(pid)))
+    {
         return None;
-    }
-    if let Some(pid) = expected_pid {
-        if let Some(file_pid) = data["pid"].as_u64() {
-            if file_pid != u64::from(pid) {
-                return None;
-            }
-        }
     }
     data["csrfToken"]
         .as_str()
@@ -166,6 +165,22 @@ impl HubProcess {
         s.port = None;
         s.csrf_token = None;
         s.error = None;
+        drop(s);
+        self.notify();
+    }
+
+    fn readiness_timeout(&self, generation: u64) {
+        let mut s = self.lock();
+        if s.generation != generation || s.status != "starting" {
+            return;
+        }
+        // Retire the exit handler before waking the supervisor to drop its ChildJob.
+        s.generation += 1;
+        s.stop.send_replace(true);
+        s.status = "error";
+        s.port = None;
+        s.csrf_token = None;
+        s.error = Some("agy --hub 启动超时，请确认已运行 agy login 且版本 >= 1.6.1".into());
         drop(s);
         self.notify();
     }
@@ -278,22 +293,7 @@ impl HubProcess {
                         _ = sleep(Duration::from_millis(250)) => {}
                     }
                 }
-                let changed = {
-                    let mut s = readiness.lock();
-                    if s.generation == generation && s.status == "starting" {
-                        s.status = "error";
-                        s.csrf_token = None;
-                        s.error = Some(
-                            "agy --hub 启动超时，请确认已运行 agy login 且版本 >= 1.6.1".into(),
-                        );
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if changed {
-                    readiness.notify();
-                }
+                readiness.readiness_timeout(generation);
             });
 
             let exit = tokio::select! {
@@ -330,5 +330,47 @@ impl HubProcess {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discovery_requires_matching_numeric_pid_when_child_is_known() {
+        let mut data = json!({"httpPort": 4321, "csrfToken": "token"});
+        assert_eq!(hub_csrf_token(&data, 4321, None).as_deref(), Some("token"));
+        assert_eq!(hub_csrf_token(&data, 4321, Some(42)), None);
+        for pid in [json!("42"), json!(null), json!(43)] {
+            data["pid"] = pid;
+            assert_eq!(hub_csrf_token(&data, 4321, Some(42)), None);
+        }
+        data["pid"] = json!(42);
+        assert_eq!(
+            hub_csrf_token(&data, 4321, Some(42)).as_deref(),
+            Some("token")
+        );
+    }
+
+    #[test]
+    fn timeout_stops_only_the_pending_job_and_retires_its_exit_handler() {
+        let hub = HubProcess::new(watch::channel("state").0);
+        let stop = {
+            let mut s = hub.lock();
+            s.generation = 2;
+            s.status = "starting";
+            s.port = Some(4321);
+            s.stop.subscribe()
+        };
+        hub.readiness_timeout(1);
+        assert!(!*stop.borrow());
+        hub.readiness_timeout(2);
+        assert!(*stop.borrow());
+        let s = hub.lock();
+        assert_ne!(s.generation, 2);
+        assert_eq!(s.status, "error");
+        assert_eq!(s.port, None);
+        assert!(s.error.as_deref().unwrap().contains("启动超时"));
     }
 }

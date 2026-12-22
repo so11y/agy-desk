@@ -138,8 +138,9 @@ function DesktopShell() {
 
   const onDragMouseDown = (event: MouseEvent<HTMLElement>) => {
     if (event.button !== 0) return;
-    const target = event.target as HTMLElement | null;
-    if (target?.closest('button')) return;
+    const target = event.target;
+    if (!(target instanceof Element) || !event.currentTarget.contains(target)) return;
+    if (target.closest('button, a, input, label, [role="button"]')) return;
     const appWindow = getCurrentWindow();
     if (event.detail === 2) {
       void appWindow.toggleMaximize().then(() => appWindow.isMaximized().then(setMaximized)).catch(() => {});
@@ -265,7 +266,7 @@ function DesktopShell() {
               },
             }}
             content={
-              <div className="w-[312px]">
+              <div className="w-[312px]" onMouseDown={event => event.stopPropagation()}>
                 <PairingPanel
                   snapshot={snapshot}
                   flash={flash}

@@ -1,4 +1,4 @@
-use crate::{assets::CSP, AppState, Error, Result};
+use crate::{assets::CSP, AppState, Error, RemoteClient, Result};
 use axum::{
     body::Body,
     extract::{
@@ -10,17 +10,22 @@ use axum::{
     Json, Router,
 };
 use futures_util::{SinkExt, StreamExt};
+use http_body_util::{BodyStream, StreamBody};
 use hyper_util::{
     client::legacy::{connect::HttpConnector, Client},
     rt::TokioExecutor,
 };
 use percent_encoding::percent_decode_str;
+use regex::Regex;
 use serde_json::{json, Value};
 use std::{
+    future::Future,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, LazyLock},
+    time::Duration,
 };
+use tokio::time::timeout;
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{self, client::IntoClientRequest, protocol::frame::coding::CloseCode},
@@ -165,8 +170,26 @@ fn is_websocket_upgrade(headers: &HeaderMap) -> bool {
             .any(|t| t == "upgrade")
 }
 
+fn remote_client(peer: IpAddr, headers: &HeaderMap, public: bool) -> Option<RemoteClient> {
+    if !peer.is_loopback() {
+        return (!peer.is_unspecified()).then_some(RemoteClient::Ip(peer));
+    }
+    // Forwarding headers are hints for the device count only.
+    let forwarded = header(headers, "x-forwarded-for");
+    if let Some(ip) = forwarded
+        .split(',')
+        .next()
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+        .filter(|ip| !ip.is_loopback() && !ip.is_unspecified())
+    {
+        return Some(RemoteClient::Ip(ip));
+    }
+    public.then_some(RemoteClient::PublicTunnel)
+}
+
 struct Context {
-    peer: IpAddr,
+    client: Option<RemoteClient>,
     version: u64,
     authenticated: bool,
     is_desktop: bool,
@@ -174,6 +197,24 @@ struct Context {
 }
 
 impl Context {
+    fn wait_for_close(
+        &self,
+        state: &AppState,
+    ) -> impl Future<Output = Option<CloseFrame>> + Send + 'static {
+        let mut rotation = state.tunnel.rotation.subscribe();
+        let mut shutdown = state.shutdown.subscribe();
+        let (version, is_desktop) = (self.version, self.is_desktop);
+        async move {
+            tokio::select! {
+                _ = shutdown.wait_for(|v| *v) => None,
+                _ = rotation.wait_for(|v| *v != version), if !is_desktop => Some(CloseFrame {
+                    code: 4001,
+                    reason: "pairing rotated".into(),
+                }),
+            }
+        }
+    }
+
     fn check(&self, state: &AppState) -> Result<()> {
         if !self.is_desktop && self.version != state.tunnel.version() {
             return Err(Error::new(401, "配对码已刷新"));
@@ -238,7 +279,7 @@ impl Context {
             return Err(Error::new(403, "缺少可信来源"));
         }
         let ctx = Self {
-            peer,
+            client: None,
             version: state.tunnel.version(),
             authenticated: true,
             is_desktop: true,
@@ -315,12 +356,14 @@ impl Context {
         {
             return Err(Error::new(403, "缺少可信来源"));
         }
+        let secure = header(headers, "x-forwarded-proto") == "https" || public_host;
+        let public_origin = public.as_deref() == Some(header(headers, "origin"));
         let ctx = Self {
-            peer,
+            client: remote_client(peer, headers, secure || public_origin),
             version: version.unwrap_or_else(|| state.tunnel.version()),
             authenticated: version.is_some(),
             is_desktop: false,
-            secure: header(headers, "x-forwarded-proto") == "https" || public_host,
+            secure,
         };
         ctx.check(state)?;
         Ok(ctx)
@@ -403,7 +446,7 @@ async fn handle_desktop(State(state): State<Arc<AppState>>, req: Request) -> Res
         ));
     };
     if *req.method() == Method::GET && is_websocket_upgrade(req.headers()) {
-        return proxy_websocket(state, req, ctx.version, true, ctx.peer, hub_port).await;
+        return proxy_websocket(state, req, ctx, hub_port).await;
     }
     proxy_http(&state, &ctx, req, hub_port, hub_csrf.as_deref()).await
 }
@@ -483,7 +526,9 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
     }
 
     // Record authenticated remote client activity
-    state.record_client(ctx.peer);
+    if let Some(client) = ctx.client {
+        state.record_client(client);
+    }
 
     let Some((hub_port, hub_csrf)) = state.hub.target() else {
         return Err(Error::new(
@@ -494,7 +539,7 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
 
     // 5. WebSocket upgrade proxy
     if method == Method::GET && is_websocket_upgrade(req.headers()) {
-        return proxy_websocket(state, req, ctx.version, ctx.is_desktop, ctx.peer, hub_port).await;
+        return proxy_websocket(state, req, ctx, hub_port).await;
     }
 
     // 6. Standard + streaming HTTP proxy to 127.0.0.1:<hub_port>
@@ -510,7 +555,7 @@ async fn proxy_http(
 ) -> Result<Response> {
     let hub_host = format!("127.0.0.1:{hub_port}");
     let hub_origin = format!("http://{hub_host}");
-    let req_path = req.uri().path().to_owned();
+    let bootstrap = req.method() == Method::GET && req.uri().path() == "/" && hub_csrf.is_some();
     let pq = req
         .uri()
         .path_and_query()
@@ -521,8 +566,6 @@ async fn proxy_http(
         .map_err(|_| Error::bad("无效的转发路径"))?;
 
     let (parts, body) = req.into_parts();
-    let is_html_nav = parts.method == Method::GET
-        && (req_path == "/" || header(&parts.headers, "accept").contains("text/html"));
     let conn_tokens = connection_header_tokens(&parts.headers);
     let mut out_req = axum::http::Request::builder()
         .method(parts.method)
@@ -536,7 +579,7 @@ async fn proxy_http(
             || *name == REFERER
             || *name == COOKIE
             || *name == AUTHORIZATION
-            || (is_html_nav && hub_csrf.is_some() && *name == ACCEPT_ENCODING)
+            || (bootstrap && *name == ACCEPT_ENCODING)
         {
             continue;
         }
@@ -570,11 +613,13 @@ async fn proxy_http(
         .map_err(|e| Error::new(502, format!("连接本地 Antigravity Hub 失败：{e}")))?;
 
     let (resp_parts, resp_body) = upstream_resp.into_parts();
-    let is_plain_html = resp_parts.status == StatusCode::OK
+    let is_plain_html = bootstrap
+        && resp_parts.status == StatusCode::OK
         && !resp_parts.headers.contains_key(CONTENT_ENCODING)
         && header(&resp_parts.headers, "content-type")
-            .to_ascii_lowercase()
-            .starts_with("text/html");
+            .split(';')
+            .next()
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"));
     let inject_csrf = is_plain_html.then_some(hub_csrf).flatten();
 
     let resp_conn_tokens = connection_header_tokens(&resp_parts.headers);
@@ -627,11 +672,17 @@ async fn proxy_http(
         let raw_bytes = axum::body::to_bytes(Body::new(resp_body), 2 * 1024 * 1024)
             .await
             .map_err(|e| Error::new(502, format!("读取 Hub 页面失败：{e}")))?;
-        let body = if let Ok(html) = String::from_utf8(raw_bytes.to_vec()) {
-            let escaped = serde_json::to_string(csrf).unwrap_or_else(|_| "\"\"".into());
-            let patched =
-                html.replacen("\"csrfToken\":\"\"", &format!("\"csrfToken\":{escaped}"), 1);
-            Body::from(patched)
+        ctx.check(state)?;
+        let body = if let Ok(mut html) = String::from_utf8(raw_bytes.to_vec()) {
+            static CONFIG_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r#"\bwindow\.__APP_CONFIG__[ \t]*=[ \t]*\{[^;\r\n<]*?"csrfToken":("")"#)
+                    .unwrap()
+            });
+            if let Some(captures) = CONFIG_TOKEN.captures(&html) {
+                let range = captures.get(1).unwrap().range();
+                html.replace_range(range, &serde_json::to_string(csrf).unwrap());
+            }
+            Body::from(html)
         } else {
             Body::from(raw_bytes)
         };
@@ -640,17 +691,16 @@ async fn proxy_http(
             .map_err(|_| Error::new(500, "构造转发响应失败"));
     }
 
+    let frames = BodyStream::new(resp_body).take_until(ctx.wait_for_close(state));
     builder
-        .body(Body::new(resp_body))
+        .body(Body::new(StreamBody::new(frames)))
         .map_err(|_| Error::new(500, "构造转发响应失败"))
 }
 
 async fn proxy_websocket(
     state: Arc<AppState>,
     req: Request,
-    version: u64,
-    is_desktop: bool,
-    peer: IpAddr,
+    ctx: Context,
     hub_port: u16,
 ) -> Result<Response> {
     let (mut parts, _) = req.into_parts();
@@ -675,9 +725,6 @@ async fn proxy_websocket(
     let mut ws = WebSocketUpgrade::from_request_parts(&mut parts, &())
         .await
         .map_err(|_| Error::bad("无效的 WebSocket 请求"))?;
-    if !protocols.is_empty() {
-        ws = ws.protocols(protocols);
-    }
 
     let hub_host = format!("127.0.0.1:{hub_port}");
     let ws_url = format!("ws://{hub_host}{pq}");
@@ -704,13 +751,17 @@ async fn proxy_websocket(
         }
     }
 
-    let (upstream, _) = connect_async(upstream_req)
+    let (upstream, response) = connect_async(upstream_req)
         .await
         .map_err(|e| Error::new(502, format!("连接本地 Hub WebSocket 失败：{e}")))?;
+    if let Some(protocol) = response.headers().get(SEC_WEBSOCKET_PROTOCOL) {
+        let protocol = protocol
+            .to_str()
+            .map_err(|_| Error::new(502, "无效的 Hub WebSocket 子协议"))?;
+        ws = ws.protocols([protocol.to_owned()]);
+    }
 
-    Ok(ws.on_upgrade(move |client_ws| {
-        bridge_ws(state, client_ws, upstream, version, is_desktop, peer)
-    }))
+    Ok(ws.on_upgrade(move |client_ws| bridge_ws(state, client_ws, upstream, ctx)))
 }
 
 fn to_tungstenite(msg: Message) -> Option<tungstenite::Message> {
@@ -746,79 +797,47 @@ async fn bridge_ws(
     state: Arc<AppState>,
     client_ws: WebSocket,
     upstream_ws: tokio_tungstenite::WebSocketStream<
-        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     >,
-    version: u64,
-    is_desktop: bool,
-    peer: IpAddr,
+    ctx: Context,
 ) {
-    let _guard = state.track_ws(peer);
-    let mut rotation = state.tunnel.rotation.subscribe();
-    let mut shutdown = state.shutdown.subscribe();
+    const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
+    let _guard = ctx.client.map(|client| state.track_ws(client));
     let (mut c_tx, mut c_rx) = client_ws.split();
     let (mut u_tx, mut u_rx) = upstream_ws.split();
 
-    loop {
-        if !is_desktop && *rotation.borrow() != version {
-            let _ = c_tx
-                .send(Message::Close(Some(CloseFrame {
-                    code: 4001,
-                    reason: "pairing rotated".into(),
-                })))
-                .await;
-            break;
+    // Race both forwarding loops, including blocked writes, against revocation.
+    tokio::select! {
+        biased;
+        frame = ctx.wait_for_close(&state) => {
+            let _ = timeout(CLOSE_TIMEOUT, c_tx.send(Message::Close(frame))).await;
         }
-        if *shutdown.borrow() {
-            let _ = c_tx.send(Message::Close(None)).await;
-            break;
-        }
-        tokio::select! {
-            _ = rotation.changed(), if !is_desktop => {
-                if *rotation.borrow() != version {
-                    let _ = c_tx.send(Message::Close(Some(CloseFrame {
-                        code: 4001,
-                        reason: "pairing rotated".into(),
-                    }))).await;
+        _ = async {
+            while let Some(Ok(msg)) = c_rx.next().await {
+                let Some(msg) = to_tungstenite(msg) else { continue };
+                if msg.is_close() {
+                    let _ = timeout(CLOSE_TIMEOUT, u_tx.send(msg)).await;
+                    break;
+                }
+                if u_tx.send(msg).await.is_err() {
                     break;
                 }
             }
-            _ = shutdown.changed() => {
-                if *shutdown.borrow() {
-                    let _ = c_tx.send(Message::Close(None)).await;
+        } => {}
+        _ = async {
+            while let Some(Ok(msg)) = u_rx.next().await {
+                let Some(msg) = from_tungstenite(msg) else { continue };
+                if matches!(msg, Message::Close(_)) {
+                    let _ = timeout(CLOSE_TIMEOUT, c_tx.send(msg)).await;
+                    break;
+                }
+                if c_tx.send(msg).await.is_err() {
                     break;
                 }
             }
-            msg = c_rx.next() => match msg {
-                Some(Ok(m)) => {
-                    let is_close = matches!(m, Message::Close(_));
-                    if let Some(t) = to_tungstenite(m) {
-                        if u_tx.send(t).await.is_err() {
-                            break;
-                        }
-                    }
-                    if is_close {
-                        break;
-                    }
-                }
-                _ => break,
-            },
-            msg = u_rx.next() => match msg {
-                Some(Ok(m)) => {
-                    let is_close = matches!(m, tungstenite::Message::Close(_));
-                    if let Some(a) = from_tungstenite(m) {
-                        if c_tx.send(a).await.is_err() {
-                            break;
-                        }
-                    }
-                    if is_close {
-                        break;
-                    }
-                }
-                _ => break,
-            }
-        }
+        } => {}
     }
-    let _ = u_tx.close().await;
+    let _ = timeout(CLOSE_TIMEOUT, u_tx.close()).await;
 }
 
 #[cfg(test)]

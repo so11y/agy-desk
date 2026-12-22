@@ -127,6 +127,57 @@ fn authentication_and_expired_tokens() {
     assert!(device_code("enter the code: ABCD-1234").is_none());
 }
 #[tokio::test]
+async fn cancel_during_discovery_supersedes_start_and_passive_probe() {
+    let dir = crate::fixture();
+    let t = Tunnel::new(3188, dir.path().into()).unwrap();
+    t.lock().auth = Auth::new("checking");
+    let err = t
+        .start_devtunnel(
+            || {
+                let snap = t.snapshot(true);
+                assert_eq!(snap["mode"], "devtunnel");
+                assert_eq!(snap["status"], "starting");
+                assert!(t.current(0).is_err());
+                t.stop();
+                None
+            },
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.message, CANCELLED);
+    let snap = t.snapshot(true);
+    assert_eq!(snap["mode"], "lan");
+    assert_eq!(snap["status"], "idle");
+    assert_eq!(snap["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn cached_login_is_rechecked_and_rejected_credentials_are_cleared() {
+    let dir = crate::fixture();
+    let t = Tunnel::new(3188, dir.path().into()).unwrap();
+    t.lock().auth = Auth::new("logged_in");
+    assert_eq!(
+        t.start_devtunnel(|| None, false).await.unwrap_err().message,
+        MISSING
+    );
+    assert!(!t.lock().auth.logged_in);
+
+    t.lock().auth = Auth::new("logged_in");
+    let op = t.lock().generation;
+    let output = Output {
+        ok: false,
+        stdout: String::new(),
+        stderr: "Warning\nUnauthorized: token expired".into(),
+    };
+    let err = output.check_auth().err().unwrap();
+    assert_eq!(t.fail(op, err).unwrap_err().message, EXPIRED);
+    let s = t.lock();
+    assert!(s.auth.token_expired);
+    assert!(!s.auth.logged_in);
+}
+
+#[tokio::test]
 async fn stop_invalidates_old_callbacks_and_login() {
     let tmp = crate::fixture();
     let t = Tunnel::new(3188, tmp.path().into()).unwrap();
@@ -171,7 +222,7 @@ async fn startup_deadline_stops_only_unready_host() {
     let t = Tunnel::new(3188, dir.path().into()).unwrap();
     t.lock().status = "starting";
     assert_eq!(
-        t.start_devtunnel(None, false).await.unwrap_err().status,
+        t.start_devtunnel(|| None, false).await.unwrap_err().status,
         409
     );
     for status in ["running", "starting"] {
