@@ -47,7 +47,7 @@ function snapshot(revision: number, loggedIn = true): DesktopSnapshot {
       status: 'running',
       port: 4410,
       url: 'http://127.0.0.1:4410/',
-      frameUrl: 'http://localhost:3188/?desktop=tok&hostTheme=light',
+      frameUrl: 'http://127.0.0.1:50000/?hostTheme=light',
       error: null,
     },
     tunnel: {
@@ -88,10 +88,11 @@ async function start(loggedIn = true) {
   };
 }
 
-it('renders Hub iframe, window controls, and opens pure HTML QR popover', async () => {
+it('renders Antigravity header, Hub iframe, window controls, and opens AntD QR popover', async () => {
   await start(true);
+  expect(screen.getByText('Antigravity')).toBeInTheDocument();
   const iframe = screen.getByTitle('Antigravity Hub');
-  expect(iframe).toHaveAttribute('src', 'http://localhost:3188/?desktop=tok&hostTheme=light');
+  expect(iframe).toHaveAttribute('src', 'http://127.0.0.1:50000/?hostTheme=light');
 
   fireEvent.click(screen.getByRole('button', { name: '最小化' }));
   expect(mocks.win.minimize).toHaveBeenCalledTimes(1);
@@ -100,19 +101,18 @@ it('renders Hub iframe, window controls, and opens pure HTML QR popover', async 
   fireEvent.click(screen.getByRole('button', { name: '关闭窗口' }));
   expect(mocks.win.close).toHaveBeenCalledTimes(1);
 
-  expect(screen.queryByRole('dialog')).toBeNull();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
   });
-  expect(screen.getByRole('dialog')).toBeInTheDocument();
+  expect(await screen.findByText('url2')).toBeInTheDocument();
 });
 
-it('shows tooltip chooser when not logged in and reveals QR after choosing LAN', async () => {
+it('shows chooser when not logged in and reveals QR after choosing LAN', async () => {
   const { qr } = await start(false);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
   });
-  expect(screen.getByText('局域网扫码')).toBeInTheDocument();
+  expect(await screen.findByText('局域网扫码')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '微软登录' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'GitHub 登录' })).toBeInTheDocument();
   expect(qr).toHaveLength(0);
@@ -130,7 +130,7 @@ it('ignores obsolete snapshots and late QR responses and hides the previous code
     fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
   });
   send(snapshot(1, true));
-  expect(screen.getByText('url2')).toBeInTheDocument();
+  expect(await screen.findByText('url2')).toBeInTheDocument();
   expect(qr).toHaveLength(1);
   send(snapshot(3, true));
   await act(async () => qr[1]('new'));
@@ -140,13 +140,17 @@ it('ignores obsolete snapshots and late QR responses and hides the previous code
   expect(screen.queryByAltText('配对二维码')).toBeNull();
 });
 
-it('confirms QR rotation and reports failed device code copy independently', async () => {
+it('confirms QR rotation via Popconfirm and reports failed device code copy independently', async () => {
   const { send, finish } = await start(true);
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
   });
-  fireEvent.click(screen.getByRole('button', { name: '刷新配对码并踢出已连接设备' }));
-  fireEvent.click(screen.getByRole('button', { name: '确认' }));
+  await act(async () => {
+    fireEvent.click(await screen.findByRole('button', { name: '刷新配对码并踢出已连接设备' }));
+  });
+  await act(async () => {
+    fireEvent.click(await screen.findByRole('button', { name: '确认刷新' }));
+  });
   expect(mocks.invoke).toHaveBeenCalledWith('rotate_pairing', undefined);
   await finish(snapshot(3, true));
 

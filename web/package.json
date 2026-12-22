@@ -10,12 +10,11 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@radix-ui/react-popover": "^1.4.1",
-    "@radix-ui/react-tooltip": "^1.5.1",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-opener": "^2.7.3",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
+    "antd": "^6.7.4",
     "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
