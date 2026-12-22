@@ -125,7 +125,13 @@ async fn spawn_mock_hub() -> u16 {
         .fallback(|| async {
             (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (
+                        header::CONTENT_SECURITY_POLICY,
+                        "frame-ancestors 'self' http://localhost:*",
+                    ),
+                ],
                 "<html><script>window.__APP_CONFIG__={\"csrfToken\":\"\"};</script>hub-ok</html>",
             )
         });
@@ -372,25 +378,38 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     .unwrap();
     assert!(html.contains("\"csrfToken\":\"mock-csrf-token\""));
 
-    // Desktop loopback bootstrap sets desktop cookie and survives pairing rotation
+    // Desktop loopback bootstrap preserves hostTheme, rewrites frame-ancestors for Tauri iframe, and survives pairing rotation
     let desk_req = axum::http::Request::builder()
         .method(Method::GET)
-        .uri(format!("{base}/?desktop={}", state.desktop_token))
-        .header(HOST, format!("127.0.0.1:{port}"))
+        .uri(format!(
+            "{base}/?desktop={}&hostTheme=light",
+            state.desktop_token
+        ))
+        .header(HOST, format!("localhost:{port}"))
         .body(Body::empty())
         .unwrap();
     let resp = send_raw(port, desk_req).await;
     assert_eq!(resp.status(), StatusCode::FOUND);
+    assert_eq!(
+        resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/?hostTheme=light")
+    );
     state.rotate().unwrap();
     let desk_after_rotate = axum::http::Request::builder()
         .method(Method::GET)
         .uri(format!("{base}/"))
-        .header(HOST, format!("127.0.0.1:{port}"))
+        .header(HOST, format!("localhost:{port}"))
         .header(COOKIE, format!("agy_up_desktop={}", state.desktop_token))
         .body(Body::empty())
         .unwrap();
     let resp = send_raw(port, desk_after_rotate).await;
     assert_eq!(resp.status(), StatusCode::OK);
+    let csp = resp
+        .headers()
+        .get(CONTENT_SECURITY_POLICY)
+        .and_then(|v| v.to_str().ok())
+        .unwrap();
+    assert!(csp.contains("http://tauri.localhost"));
 
     state.stop();
 }

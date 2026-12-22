@@ -381,14 +381,19 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
         return Ok(response);
     }
 
-    // 3. Desktop loopback bootstrap: GET /?desktop=<desktop_token>
+    // 3. Desktop loopback bootstrap: GET /?desktop=<desktop_token>[&hostTheme=light|dark]
     if method == Method::GET && path == "/" && ctx.local_loopback {
         if let Some(desktop) = query_param(req.uri(), "desktop") {
             if state.verify_desktop_token(&desktop) {
+                let target = match query_param(req.uri(), "hostTheme").as_deref() {
+                    Some("dark") => "/?hostTheme=dark".to_owned(),
+                    Some("light") => "/?hostTheme=light".to_owned(),
+                    _ => "/".to_owned(),
+                };
                 let mut resp = (
                     StatusCode::FOUND,
                     [
-                        (LOCATION, "/".to_owned()),
+                        (LOCATION, target),
                         (CACHE_CONTROL, "no-store".into()),
                         (REFERRER_POLICY, "no-referrer".into()),
                         (SET_COOKIE, ctx.desktop_cookie(&desktop)),
@@ -543,6 +548,19 @@ async fn proxy_http(
             || (inject_csrf.is_some() && *name == CONTENT_LENGTH)
         {
             continue;
+        }
+        if ctx.is_desktop && *name == CONTENT_SECURITY_POLICY {
+            if let Ok(raw) = value.to_str() {
+                let rewritten = raw.replacen(
+                    "frame-ancestors ",
+                    "frame-ancestors http://tauri.localhost https://tauri.localhost tauri://localhost ",
+                    1,
+                );
+                if let Ok(v) = HeaderValue::from_str(&rewritten) {
+                    headers.append(CONTENT_SECURITY_POLICY, v);
+                    continue;
+                }
+            }
         }
         if *name == LOCATION {
             if let Ok(raw) = value.to_str() {

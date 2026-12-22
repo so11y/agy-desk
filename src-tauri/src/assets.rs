@@ -18,9 +18,7 @@ pub struct Web;
 impl<R: tauri::Runtime> tauri::Assets<R> for Web {
     fn get(&self, key: &AssetKey) -> Option<Cow<'_, [u8]>> {
         let path = key.as_ref().strip_prefix('/')?;
-        if !matches!(path, "desktop.html" | "pairing.html" | "loading.html")
-            && !path.starts_with("assets/")
-        {
+        if path != "desktop.html" && !path.starts_with("assets/") {
             return None;
         }
         if path.contains("..") || path.contains(['\\', ':']) {
@@ -93,7 +91,7 @@ pub fn load() -> io::Result<Assets> {
         if !seen.insert(key) {
             continue;
         }
-        if matches!(key, "desktop.html" | "pairing.html" | "loading.html") {
+        if key == "desktop.html" {
             return Err(io::Error::other("远程配对页不能引用桌面入口"));
         }
         let chunk = manifest
@@ -162,7 +160,5 @@ mod tests {
             assert!(!key.contains("pairing"), "{key}");
         }
         assert!(<Web as tauri::Assets<tauri::Wry>>::get(&Web, &"desktop.html".into()).is_some());
-        assert!(<Web as tauri::Assets<tauri::Wry>>::get(&Web, &"pairing.html".into()).is_some());
-        assert!(<Web as tauri::Assets<tauri::Wry>>::get(&Web, &"loading.html".into()).is_some());
     }
 }

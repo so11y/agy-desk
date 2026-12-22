@@ -14,8 +14,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         desktop: 'desktop.html',
-        pairing: 'pairing.html',
-        loading: 'loading.html',
         pair: 'pair.html',
       },
     },

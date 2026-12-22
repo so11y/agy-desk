@@ -1,7 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { DesktopApp } from '../src/desktop/DesktopApp';
-import { PairingWindow } from '../src/desktop/PairingWindow';
 import type { DesktopSnapshot } from '../src/desktop/types';
 
 const mocks = vi.hoisted(() => ({
@@ -14,7 +13,6 @@ const mocks = vi.hoisted(() => ({
     minimize: vi.fn(async () => {}),
     toggleMaximize: vi.fn(async () => {}),
     isMaximized: vi.fn(async () => false),
-    setSize: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
   },
 }));
@@ -35,7 +33,6 @@ beforeEach(() => {
   mocks.win.minimize.mockClear();
   mocks.win.toggleMaximize.mockClear();
   mocks.win.isMaximized.mockClear();
-  mocks.win.setSize.mockClear();
   mocks.win.close.mockClear();
 });
 
@@ -46,7 +43,13 @@ function snapshot(revision: number, loggedIn = true): DesktopSnapshot {
     agyPath: 'agy.exe',
     devtunnelAvailable: true,
     clients: { remote: 0 },
-    hub: { status: 'running', port: 4410, url: 'http://127.0.0.1:4410/', error: null },
+    hub: {
+      status: 'running',
+      port: 4410,
+      url: 'http://127.0.0.1:4410/',
+      frameUrl: 'http://localhost:3188/?desktop=tok&hostTheme=light',
+      error: null,
+    },
     tunnel: {
       mode: 'lan',
       status: 'idle',
@@ -64,7 +67,7 @@ function snapshot(revision: number, loggedIn = true): DesktopSnapshot {
   };
 }
 
-async function startPairing(loggedIn = true) {
+async function start(loggedIn = true) {
   const qr: ((src: string) => void)[] = [];
   let publish!: (event: { payload: DesktopSnapshot }) => void;
   let submit!: (next: DesktopSnapshot) => void;
@@ -77,7 +80,7 @@ async function startPairing(loggedIn = true) {
     if (cmd === 'get_qr_data_url') return new Promise<string>(resolve => qr.push(resolve));
     return new Promise<DesktopSnapshot>(resolve => { submit = resolve; });
   });
-  await act(async () => { render(<PairingWindow />); });
+  await act(async () => { render(<DesktopApp />); });
   return {
     qr,
     send: (payload: DesktopSnapshot) => act(() => publish({ payload })),
@@ -85,30 +88,30 @@ async function startPairing(loggedIn = true) {
   };
 }
 
-it('toolbar shows single QR button and native-style window controls', async () => {
-  mocks.listen.mockImplementation(async () => () => {});
-  mocks.invoke.mockImplementation((cmd: string) => {
-    if (cmd === 'get_desktop_snapshot') return Promise.resolve(snapshot(2));
-    return Promise.resolve(undefined);
-  });
-  await act(async () => { render(<DesktopApp />); });
-  expect(screen.getByText('Agy Up')).toBeInTheDocument();
-
-  fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
-  expect(mocks.invoke).toHaveBeenCalledWith('open_pairing_window');
+it('renders Hub iframe, window controls, and opens pure HTML QR popover', async () => {
+  await start(true);
+  const iframe = screen.getByTitle('Antigravity Hub');
+  expect(iframe).toHaveAttribute('src', 'http://localhost:3188/?desktop=tok&hostTheme=light');
 
   fireEvent.click(screen.getByRole('button', { name: '最小化' }));
   expect(mocks.win.minimize).toHaveBeenCalledTimes(1);
-
   fireEvent.click(screen.getByRole('button', { name: '最大化' }));
   expect(mocks.win.toggleMaximize).toHaveBeenCalledTimes(1);
-
   fireEvent.click(screen.getByRole('button', { name: '关闭窗口' }));
   expect(mocks.win.close).toHaveBeenCalledTimes(1);
+
+  expect(screen.queryByRole('dialog', { name: '扫码连接' })).toBeNull();
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
+  });
+  expect(screen.getByRole('dialog', { name: '扫码连接' })).toBeInTheDocument();
 });
 
 it('shows tooltip chooser when not logged in and reveals QR after choosing LAN', async () => {
-  const { qr } = await startPairing(false);
+  const { qr } = await start(false);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
+  });
   expect(screen.getByText('局域网扫码')).toBeInTheDocument();
   expect(screen.getByRole('button', { name: '微软登录' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'GitHub 登录' })).toBeInTheDocument();
@@ -122,7 +125,10 @@ it('shows tooltip chooser when not logged in and reveals QR after choosing LAN',
 });
 
 it('ignores obsolete snapshots and late QR responses and hides the previous code immediately', async () => {
-  const { qr, send } = await startPairing(true);
+  const { qr, send } = await start(true);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
+  });
   send(snapshot(1, true));
   expect(screen.getByText('url2')).toBeInTheDocument();
   expect(qr).toHaveLength(1);
@@ -135,7 +141,10 @@ it('ignores obsolete snapshots and late QR responses and hides the previous code
 });
 
 it('confirms QR rotation and reports failed device code copy independently', async () => {
-  const { send, finish } = await startPairing(true);
+  const { send, finish } = await start(true);
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
+  });
   fireEvent.click(screen.getByRole('button', { name: '刷新配对码并踢出已连接设备' }));
   fireEvent.click(screen.getByRole('button', { name: '确认' }));
   expect(mocks.invoke).toHaveBeenCalledWith('rotate_pairing', undefined);

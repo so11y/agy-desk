@@ -1,15 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for trusted Agy Up toolbar and pairing webviews only",
-  "webviews": ["toolbar", "pairing"],
+  "description": "Default capabilities for the trusted Agy Up desktop shell window",
+  "windows": ["main"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",
-    "core:window:allow-set-size",
     "core:window:allow-close",
     "opener:default",
     "updater:default",

@@ -2,6 +2,7 @@ export interface HubState {
   status: 'stopped' | 'starting' | 'running' | 'error';
   port: number | null;
   url: string | null;
+  frameUrl: string | null;
   error: string | null;
 }
 

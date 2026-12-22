@@ -18,14 +18,10 @@ use std::{
     time::{Duration, Instant},
 };
 use subtle::ConstantTimeEq;
-use tauri::{
-    webview::WebviewBuilder, window::WindowBuilder, AppHandle, Emitter, Manager, PhysicalPosition,
-    PhysicalSize, State, WebviewUrl, WebviewWindowBuilder, WindowEvent,
-};
+use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::watch;
 use tunnel::Tunnel;
 
-const TOOLBAR_HEIGHT: f64 = 36.0;
 const CLIENT_TTL: Duration = Duration::from_secs(300);
 
 type Changes = watch::Sender<&'static str>;
@@ -110,7 +106,6 @@ struct AppState {
     revision: Mutex<u64>,
     http_clients: Mutex<HashMap<IpAddr, Instant>>,
     ws_clients: Mutex<HashMap<IpAddr, usize>>,
-    pairing_closed_at: Mutex<Option<Instant>>,
     changes: Changes,
     shutdown: watch::Sender<bool>,
 }
@@ -135,7 +130,6 @@ impl AppState {
             revision: Mutex::new(0),
             http_clients: Mutex::new(HashMap::new()),
             ws_clients: Mutex::new(HashMap::new()),
-            pairing_closed_at: Mutex::new(None),
             changes,
             shutdown: watch::channel(false).0,
         }))
@@ -145,9 +139,9 @@ impl AppState {
         self.desktop_token.as_bytes().ct_eq(token.as_bytes()).into()
     }
 
-    fn desktop_hub_url(&self) -> String {
+    fn desktop_frame_url(&self) -> String {
         format!(
-            "http://127.0.0.1:{}/?desktop={}",
+            "http://localhost:{}/?desktop={}&hostTheme=light",
             self.port, self.desktop_token
         )
     }
@@ -212,12 +206,21 @@ impl AppState {
         let mut revision = self.revision.lock().unwrap();
         *revision += 1;
         let discovery = self.discover(false);
+        let mut hub = self.hub.snapshot();
+        if let Some(obj) = hub.as_object_mut() {
+            let frame = if obj.get("status").and_then(Value::as_str) == Some("running") {
+                Value::String(self.desktop_frame_url())
+            } else {
+                Value::Null
+            };
+            obj.insert("frameUrl".into(), frame);
+        }
         json!({
             "instanceId": self.instance,
             "revision": *revision,
             "agyPath": discovery.agy,
             "devtunnelAvailable": discovery.devtunnel.is_some(),
-            "hub": self.hub.snapshot(),
+            "hub": hub,
             "clients": { "remote": self.remote_count() },
             "tunnel": self.tunnel.snapshot(true),
         })
@@ -290,66 +293,6 @@ async fn restart_hub(state: Desktop<'_>) -> CommandResult {
     Ok(state.snapshot())
 }
 #[tauri::command]
-async fn reload_hub(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
-    if let (Some(_), Some(wv)) = (state.hub.target(), app.get_webview("hub")) {
-        let url = state
-            .desktop_hub_url()
-            .parse()
-            .map_err(|e: url::ParseError| e.to_string())?;
-        wv.navigate(url).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-#[tauri::command]
-async fn open_pairing_window(app: AppHandle, state: Desktop<'_>) -> CommandResult<()> {
-    if let Some(win) = app.get_webview_window("pairing") {
-        let _ = win.close();
-        return Ok(());
-    }
-    if let Some(closed_at) = *state.pairing_closed_at.lock().unwrap() {
-        if closed_at.elapsed() < Duration::from_millis(250) {
-            return Ok(());
-        }
-    }
-    let pop_w = 336.0;
-    let pop_h = 240.0;
-    let mut builder =
-        WebviewWindowBuilder::new(&app, "pairing", WebviewUrl::App("pairing.html".into()))
-            .title("扫码连接")
-            .inner_size(pop_w, pop_h)
-            .decorations(false)
-            .shadow(true)
-            .resizable(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .background_color(tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF));
-
-    if let Some(main_win) = app.get_window("main") {
-        if let (Ok(pos), Ok(size)) = (main_win.outer_position(), main_win.outer_size()) {
-            let scale = main_win.scale_factor().unwrap_or(1.0);
-            let x = (pos.x as f64 / scale) + (size.width as f64 / scale) - pop_w - 16.0;
-            let y = (pos.y as f64 / scale) + TOOLBAR_HEIGHT + 6.0;
-            builder = builder.position(x.max(8.0), y.max(8.0));
-        }
-    }
-
-    let win = builder.build().map_err(|e| e.to_string())?;
-    let win_ref = win.clone();
-    let state_ref = state.inner().clone();
-    win.on_window_event(move |event| {
-        if let WindowEvent::Focused(false) = event {
-            if !state_ref.tunnel.is_logging_in() {
-                *state_ref.pairing_closed_at.lock().unwrap() = Some(Instant::now());
-                let w = win_ref.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = w.close();
-                });
-            }
-        }
-    });
-    Ok(())
-}
-#[tauri::command]
 fn rotate_pairing(state: Desktop<'_>) -> CommandResult {
     state.rotate().map_err(|e| e.message)?;
     Ok(state.snapshot())
@@ -381,21 +324,6 @@ async fn logout_devtunnel(state: Desktop<'_>) -> CommandResult {
     Ok(state.snapshot())
 }
 
-fn layout_child_webviews(window: &tauri::Window, size: PhysicalSize<u32>, scale: f64) {
-    let bar_h = (TOOLBAR_HEIGHT * scale).round().max(1.0) as u32;
-    let bar_h = bar_h.min(size.height);
-    let hub_h = size.height.saturating_sub(bar_h);
-    let app = window.app_handle();
-    if let Some(toolbar) = app.get_webview("toolbar") {
-        let _ = toolbar.set_position(PhysicalPosition::new(0i32, 0i32));
-        let _ = toolbar.set_size(PhysicalSize::new(size.width, bar_h));
-    }
-    if let Some(hub) = app.get_webview("hub") {
-        let _ = hub.set_position(PhysicalPosition::new(0i32, bar_h as i32));
-        let _ = hub.set_size(PhysicalSize::new(size.width, hub_h));
-    }
-}
-
 fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let port: u16 = std::env::var("AGY_UP_PORT")
         .unwrap_or_else(|_| "3188".into())
@@ -414,10 +342,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     )?;
     app.manage(state.clone());
 
-    // Build main native window with two isolated child webviews:
-    // - "toolbar" (trusted, top 40px, Tauri capabilities enabled)
-    // - "hub" (untrusted agy --hub web UI, zero Tauri capabilities)
-    let main_win = WindowBuilder::new(app, "main")
+    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("desktop.html".into()))
         .title("Agy Up")
         .inner_size(1280.0, 820.0)
         .min_inner_size(900.0, 600.0)
@@ -428,62 +353,9 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         .background_color(tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF))
         .build()?;
 
-    let size = main_win.inner_size()?;
-    let scale = main_win.scale_factor().unwrap_or(1.0);
-    let bar_h = (TOOLBAR_HEIGHT * scale).round().max(1.0) as u32;
-    let hub_h = size.height.saturating_sub(bar_h);
-
-    main_win.add_child(
-        WebviewBuilder::new("toolbar", WebviewUrl::App("desktop.html".into())),
-        PhysicalPosition::new(0i32, 0i32),
-        PhysicalSize::new(size.width, bar_h),
-    )?;
-    main_win.add_child(
-        WebviewBuilder::new("hub", WebviewUrl::App("loading.html".into())),
-        PhysicalPosition::new(0i32, bar_h as i32),
-        PhysicalSize::new(size.width, hub_h),
-    )?;
-
-    let win_ref = main_win.clone();
-    let app_for_close = app.handle().clone();
-    main_win.on_window_event(move |event| match event {
-        WindowEvent::Resized(new_size) => {
-            let scale = win_ref.scale_factor().unwrap_or(1.0);
-            layout_child_webviews(&win_ref, *new_size, scale);
-        }
-        WindowEvent::ScaleFactorChanged {
-            scale_factor,
-            new_inner_size,
-            ..
-        } => {
-            layout_child_webviews(&win_ref, *new_inner_size, *scale_factor);
-        }
-        WindowEvent::CloseRequested { .. } => {
-            app_for_close.exit(0);
-        }
-        _ => {}
-    });
-
     let handle_for_events = app.handle().clone();
-    let desktop_hub_url = state.desktop_hub_url();
-    let mut navigated_url: Option<String> = None;
     tauri::async_runtime::spawn(state.clone().events(move |snapshot| {
-        if let Some(url_str) = snapshot["hub"]["url"].as_str() {
-            if navigated_url.as_deref() != Some(url_str) {
-                if let (Ok(parsed), Some(wv)) = (
-                    desktop_hub_url.parse::<url::Url>(),
-                    handle_for_events.get_webview("hub"),
-                ) {
-                    if wv.navigate(parsed).is_ok() {
-                        navigated_url = Some(url_str.to_owned());
-                    }
-                }
-            }
-        } else if navigated_url.is_some() {
-            navigated_url = None;
-        }
-        let _ = handle_for_events.emit_to("toolbar", "desktop-snapshot", &snapshot);
-        let _ = handle_for_events.emit_to("pairing", "desktop-snapshot", &snapshot);
+        let _ = handle_for_events.emit_to("main", "desktop-snapshot", &snapshot);
     }));
 
     // Auto-start `agy --hub` inside Tokio runtime after events subscriber is attached.
@@ -532,8 +404,6 @@ pub fn run() {
             get_desktop_snapshot,
             get_qr_data_url,
             restart_hub,
-            reload_hub,
-            open_pairing_window,
             rotate_pairing,
             start_devtunnel,
             stop_tunnel,
