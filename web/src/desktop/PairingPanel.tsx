@@ -198,14 +198,7 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
     <section className="p-4 flex flex-col gap-3 min-w-0 bg-white">
       {/* Header + Animated Segmented LAN/Public Switch + Close */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[13px] font-medium text-[#1F2329]">扫码连接</span>
-          {(snapshot?.clients.remote ?? 0) > 0 && (
-            <span className="rounded-full bg-[#F3F4F6] px-2 py-0.5 text-[11px] text-[#5C6472]">
-              {snapshot?.clients.remote} 设备
-            </span>
-          )}
-        </div>
+        <span className="text-[13px] font-medium text-[#1F2329]">扫码连接</span>
 
         <div className="flex items-center gap-1.5">
           <Segmented

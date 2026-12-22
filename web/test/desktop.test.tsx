@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   listen: vi.fn(),
   copy: vi.fn(),
   open: vi.fn(),
+  check: vi.fn(),
+  relaunch: vi.fn(),
   win: {
     startDragging: vi.fn(async () => {}),
     minimize: vi.fn(async () => {}),
@@ -19,8 +21,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: mocks.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: mocks.listen }));
 vi.mock('@tauri-apps/api/window', () => ({ getCurrentWindow: () => mocks.win }));
-vi.mock('@tauri-apps/plugin-updater', () => ({ check: async () => null }));
-vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: vi.fn() }));
+vi.mock('@tauri-apps/plugin-updater', () => ({ check: (...args: unknown[]) => mocks.check(...args) }));
+vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: (...args: unknown[]) => mocks.relaunch(...args) }));
 vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: mocks.open }));
 vi.mock('../src/shared/clipboard', () => ({ copyTextReliable: mocks.copy }));
 
@@ -29,6 +31,9 @@ beforeEach(() => {
   mocks.listen.mockReset();
   mocks.copy.mockReset();
   mocks.open.mockReset();
+  mocks.check.mockReset();
+  mocks.check.mockResolvedValue(null);
+  mocks.relaunch.mockReset();
   mocks.win.startDragging.mockClear();
   mocks.win.minimize.mockClear();
   mocks.win.toggleMaximize.mockClear();
@@ -134,31 +139,24 @@ it('handles verified iframe header drag/maximize messages and rejects untrusted 
     }),
   );
   expect(mocks.win.toggleMaximize).toHaveBeenCalledTimes(1);
+});
 
-  const postMessage = vi.spyOn(iframe.contentWindow!, 'postMessage');
-  const controls = screen.getByTestId('top-controls');
-  vi.spyOn(controls, 'getBoundingClientRect').mockReturnValue({
-    width: 206,
-    height: 40,
-    top: 0,
-    right: 206,
-    bottom: 40,
-    left: 0,
-    x: 0,
-    y: 0,
-    toJSON: () => ({}),
+it('shows startup update card at bottom-right and keeps top QR button fixed', async () => {
+  const downloadAndInstall = vi.fn(async () => {});
+  mocks.check.mockResolvedValueOnce({ version: '0.3.4', downloadAndInstall });
+  const { send } = await start(true);
+
+  expect(await screen.findByText('发现新版本 v0.3.4')).toBeInTheDocument();
+  const s = snapshot(3, true);
+  s.clients.remote = 2;
+  send(s);
+  expect(screen.getByRole('button', { name: '扫码连接' }).textContent).toBe('');
+
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '立即更新' }));
   });
-  window.dispatchEvent(
-    new MessageEvent('message', {
-      origin: 'http://127.0.0.1:50000',
-      source: iframe.contentWindow,
-      data: { type: 'agy-up-ready' },
-    }),
-  );
-  expect(postMessage).toHaveBeenCalledWith(
-    { type: 'agy-up-inset', right: 200 },
-    'http://127.0.0.1:50000',
-  );
+  expect(downloadAndInstall).toHaveBeenCalledTimes(1);
+  expect(mocks.relaunch).toHaveBeenCalledTimes(1);
 });
 
 it('shows chooser when not logged in and reveals QR after choosing LAN', async () => {

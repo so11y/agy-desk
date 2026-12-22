@@ -684,17 +684,11 @@ async fn proxy_http(
             if ctx.is_desktop && html.contains("</head>") {
                 const DESKTOP_SHELL_HEAD_INJECT: &str = concat!(
                     "<style>",
-                    ".agy-inset-shell > div.absolute.right-0.z-50 { padding-right: var(--agy-up-right, 126px) !important; }",
+                    ".agy-inset-shell > div.absolute.right-0.z-50 { padding-right: 126px !important; }",
                     "</style>",
                     "<script>(function(){",
                     "var lt=0,lx=0,ly=0,drag=null;",
                     "function clr(){drag=null;}",
-                    "window.addEventListener('message',function(e){",
-                    "if(e.source!==window.parent||!e.data||e.data.type!=='agy-up-inset')return;",
-                    "var r=Number(e.data.right);",
-                    "if(Number.isFinite(r)&&r>=80&&r<=600){",
-                    "document.documentElement.style.setProperty('--agy-up-right',Math.round(r)+'px');}",
-                    "});",
                     "window.addEventListener('mousedown',function(e){",
                     "if(e.button!==0||e.clientY>40)return;",
                     "var t=e.target;",
@@ -712,7 +706,6 @@ async fn proxy_http(
                     "});",
                     "window.addEventListener('mouseup',clr);",
                     "window.addEventListener('blur',clr);",
-                    "window.parent.postMessage({type:'agy-up-ready'},'*');",
                     "})();</script></head>"
                 );
                 html = html.replacen("</head>", DESKTOP_SHELL_HEAD_INJECT, 1);

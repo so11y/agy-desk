@@ -44,9 +44,6 @@ const THEME = {
   },
 };
 
-const BASE_RIGHT_INSET = 126;
-const RIGHT_INSET_DELTA = 6;
-
 function frameOrigin(url: string | null | undefined): string | null {
   if (!url) return null;
   try {
@@ -63,10 +60,10 @@ function DesktopShell() {
   const [restarting, setRestarting] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<Update | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const [updating, setUpdating] = useState(false);
   const accepted = useRef<DesktopSnapshot | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const controlsRef = useRef<HTMLDivElement | null>(null);
 
   const flash = useCallback(
     (msg: string) => {
@@ -135,19 +132,7 @@ function DesktopShell() {
       .catch(() => {});
   }, []);
 
-  const syncHeaderInset = useCallback(() => {
-    if (!expectedOrigin) return;
-    const win = iframeRef.current?.contentWindow;
-    const el = controlsRef.current;
-    if (!win || !el) return;
-    const width = el.getBoundingClientRect().width;
-    const right = width > 0
-      ? Math.max(BASE_RIGHT_INSET, Math.ceil(width) - RIGHT_INSET_DELTA)
-      : BASE_RIGHT_INSET;
-    win.postMessage({ type: 'agy-up-inset', right }, expectedOrigin);
-  }, [expectedOrigin]);
-
-  // Receive drag / double-click-maximize / ready intents from the hub iframe
+  // Receive drag / double-click-maximize intents from empty top-40px bar inside the hub iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (!expectedOrigin || event.origin !== expectedOrigin) return;
@@ -157,24 +142,11 @@ function DesktopShell() {
         void getCurrentWindow().startDragging().catch(() => {});
       } else if (type === 'agy-up-maximize') {
         onToggleMaximize();
-      } else if (type === 'agy-up-ready') {
-        syncHeaderInset();
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [expectedOrigin, onToggleMaximize, syncHeaderInset]);
-
-  const remoteCount = snapshot?.clients.remote ?? 0;
-
-  useEffect(() => {
-    syncHeaderInset();
-    const el = controlsRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => syncHeaderInset());
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [syncHeaderInset, updateInfo, updating, remoteCount]);
+  }, [expectedOrigin, onToggleMaximize]);
 
   const call: PanelProps['call'] = async (cmd, args, msg) => {
     try {
@@ -240,11 +212,7 @@ function DesktopShell() {
   const publicRunning = snapshot?.tunnel.mode === 'devtunnel' && snapshot.tunnel.status === 'running';
   const isLoggingIn = snapshot?.tunnel.devtunnelAuth.status === 'logging_in';
 
-  const qrTip = publicRunning
-    ? `扫码连接（公网运行中${remoteCount > 0 ? `，${remoteCount} 设备` : ''}）`
-    : remoteCount > 0
-      ? `扫码连接（${remoteCount} 设备）`
-      : '扫码连接';
+  const qrTip = publicRunning ? '扫码连接（公网运行中）' : '扫码连接';
 
   return (
     <div className="h-full w-full relative bg-white overflow-hidden">
@@ -257,7 +225,6 @@ function DesktopShell() {
             src={hub.frameUrl}
             title="Antigravity Hub"
             allow="clipboard-read; clipboard-write; microphone"
-            onLoad={syncHeaderInset}
             className="w-full h-full border-0 block bg-white"
           />
         ) : (
@@ -306,24 +273,7 @@ function DesktopShell() {
       </main>
 
       {/* Top-right single-row overlay controls aligned with Antigravity's 40px header */}
-      <div
-        ref={controlsRef}
-        data-testid="top-controls"
-        className="fixed top-0 right-0 h-10 pr-1.5 flex items-center gap-0.5 z-50 select-none"
-      >
-        {updateInfo && (
-          <Button
-            size="small"
-            shape="round"
-            loading={updating}
-            icon={!updating ? <ArrowDownToLine size={12} /> : undefined}
-            onClick={() => void onInstallUpdate()}
-            className="mr-1"
-          >
-            {updating ? '更新中' : `v${updateInfo.version}`}
-          </Button>
-        )}
-
+      <div className="fixed top-0 right-0 h-10 pr-1.5 flex items-center gap-0.5 z-50 select-none">
         <Popover
           open={pairingOpen}
           onOpenChange={open => {
@@ -358,12 +308,9 @@ function DesktopShell() {
             aria-label="扫码连接"
             title={pairingOpen ? undefined : qrTip}
             data-active={pairingOpen ? 'true' : undefined}
-            className={`agy-win-btn agy-win-round ${remoteCount > 0 ? '!w-auto px-2' : ''}`}
+            className="agy-win-btn agy-win-round"
           >
             <QrCode size={15} strokeWidth={1.7} />
-            {remoteCount > 0 && (
-              <span className="text-[11px] font-normal leading-none">{remoteCount}</span>
-            )}
           </button>
         </Popover>
 
@@ -397,6 +344,38 @@ function DesktopShell() {
           <X size={15} strokeWidth={1.65} />
         </button>
       </div>
+
+      {/* Bottom-right startup update toast (keeps top bar width permanently fixed) */}
+      {updateInfo && !updateDismissed && (
+        <div
+          role="status"
+          className="fixed bottom-4 right-4 z-50 flex items-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-3.5 py-2.5 shadow-[0_8px_24px_rgba(15,23,42,0.1)] select-none"
+        >
+          <span className="inline-flex items-center gap-1.5 text-[13px] font-medium text-[#1F2329]">
+            <ArrowDownToLine size={14} className="text-[#4B5563]" />
+            <span>发现新版本 v{updateInfo.version}</span>
+          </span>
+          <Button
+            type="primary"
+            size="small"
+            loading={updating}
+            onClick={() => void onInstallUpdate()}
+          >
+            {updating ? '更新中' : '立即更新'}
+          </Button>
+          {!updating && (
+            <button
+              type="button"
+              aria-label="关闭更新提示"
+              title="稍后再说"
+              onClick={() => setUpdateDismissed(true)}
+              className="w-6 h-6 -mr-1 rounded-full inline-flex items-center justify-center text-[#9CA3AF] hover:text-[#4B5563] hover:bg-[#F3F4F6] transition cursor-pointer border-0 bg-transparent"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
