@@ -8,7 +8,7 @@ import { App as AntdApp, Button, ConfigProvider, Popover, Spin, Tooltip } from '
 import zhCN from 'antd/locale/zh_CN';
 import { ArrowDownToLine, Copy, Minus, QrCode, RefreshCw, Square, X } from 'lucide-react';
 import { PairingPanel } from './PairingPanel';
-import type { DesktopSnapshot, HubState, PanelProps } from './types';
+import type { DesktopSnapshot, PanelProps } from './types';
 
 export type { DesktopSnapshot } from './types';
 
@@ -50,13 +50,6 @@ const THEME = {
     },
   },
 };
-
-function hubSubtitle(hub: HubState | undefined, hasPath: boolean): string {
-  if (!hub || hub.status === 'starting') return '启动中…';
-  if (hub.status === 'running') return '';
-  if (hub.status === 'error') return hub.error || '启动失败';
-  return hasPath ? '未运行' : '未找到 agy';
-}
 
 function DesktopShell() {
   const { message } = AntdApp.useApp();
@@ -199,7 +192,6 @@ function DesktopShell() {
   const isLoggingIn = snapshot?.tunnel.devtunnelAuth?.status === 'logging_in';
   const remoteCount = snapshot?.clients.remote ?? 0;
 
-  const statusText = hubSubtitle(hub, hasPath);
   const qrTip = publicRunning
     ? `扫码连接 · 公网运行中${remoteCount > 0 ? `（${remoteCount} 设备）` : ''}`
     : remoteCount > 0
@@ -214,23 +206,7 @@ function DesktopShell() {
         className="h-9 w-full shrink-0 flex items-center justify-between gap-2 pl-3 pr-1.5 bg-white border-b border-[#F0F2F5] select-none cursor-default relative z-50"
       >
         <div className="flex items-center gap-2 min-w-0 flex-1">
-          <img src="/assets/icon.png" alt="" className="w-4 h-4 rounded-[4px] shrink-0" />
-          <span className="text-[13px] font-normal text-[#1F2329] shrink-0">Antigravity</span>
-          {statusText && (
-            <span className={`text-xs truncate ${isError ? 'text-[#DC2626]' : 'text-[#8C94A3]'}`}>
-              {statusText}
-            </span>
-          )}
-          {(isError || hub?.status === 'stopped') && (
-            <Button
-              size="small"
-              danger
-              loading={restarting}
-              onClick={() => void onRestartHub()}
-            >
-              重试
-            </Button>
-          )}
+          <img src="/assets/icon.png" alt="Agy Up" className="w-4 h-4 rounded-[4px] shrink-0" />
         </div>
 
         <div className="flex items-center gap-0.5 shrink-0">

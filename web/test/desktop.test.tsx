@@ -88,9 +88,11 @@ async function start(loggedIn = true) {
   };
 }
 
-it('renders Antigravity header, Hub iframe, window controls, and opens AntD QR popover', async () => {
+it('renders minimal header, Hub iframe, window controls, and opens AntD QR popover', async () => {
   await start(true);
-  expect(screen.getByText('Antigravity')).toBeInTheDocument();
+  expect(screen.getByAltText('Agy Up')).toBeInTheDocument();
+  expect(screen.queryByText('Antigravity')).toBeNull();
+  expect(screen.queryByText('启动中…')).toBeNull();
   const iframe = screen.getByTitle('Antigravity Hub');
   expect(iframe).toHaveAttribute('src', 'http://127.0.0.1:50000/?hostTheme=light');
 
@@ -116,7 +118,7 @@ it('keeps dragging and double-click maximize on the header out of the pairing po
   expect(mocks.win.startDragging).not.toHaveBeenCalled();
   expect(mocks.win.toggleMaximize).not.toHaveBeenCalled();
 
-  fireEvent.mouseDown(screen.getByText('Antigravity'), { button: 0, detail: 1 });
+  fireEvent.mouseDown(screen.getByAltText('Agy Up'), { button: 0, detail: 1 });
   expect(mocks.win.startDragging).toHaveBeenCalledTimes(1);
 });
 
