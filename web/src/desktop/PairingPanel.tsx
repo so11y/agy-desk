@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import { Globe, QrCode, RefreshCw, Wifi, X } from 'lucide-react';
 import { copyTextReliable } from '../shared/clipboard';
+import { Button } from './ui';
 import type { PanelProps } from './types';
 
 interface PairingPanelProps extends PanelProps {
@@ -123,21 +124,16 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
             <span>手机扫码连接</span>
           </div>
           {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭弹窗"
-              className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[#8C94A3] hover:bg-[#F1F3F5] hover:text-[#1F2329] cursor-pointer"
-            >
+            <Button variant="icon" size="icon" onClick={onClose} aria-label="关闭弹窗" className="w-6 h-6">
               <X size={13} />
-            </button>
+            </Button>
           )}
         </div>
 
         <button
           type="button"
           onClick={() => setChoseLan(true)}
-          className="w-full text-left rounded-xl border border-[#E6E8EE] bg-[#FAFBFD] hover:bg-[#F1F5F9] px-3 py-2.5 flex items-center gap-2.5 transition cursor-pointer"
+          className="w-full text-left rounded-xl border border-[#E6E8EE] bg-[#FAFBFD] hover:bg-[#F1F5F9] active:scale-[0.99] px-3 py-2.5 flex items-center gap-2.5 transition duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/30"
         >
           <span className="w-8 h-8 rounded-lg bg-white border border-[#E6E8EE] flex items-center justify-center text-[#1F2329] shrink-0">
             <Wifi size={15} />
@@ -159,22 +155,24 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
             </div>
           </div>
           <div className="flex gap-2">
-            <button
-              type="button"
+            <Button
+              variant="accent"
+              size="sm"
               disabled={requesting}
               onClick={() => void startTunnel('microsoft')}
-              className="flex-1 rounded-lg bg-[#2563EB] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] cursor-pointer disabled:opacity-45"
+              className="flex-1"
             >
               微软登录
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
               disabled={requesting}
               onClick={() => void startTunnel('github')}
-              className="flex-1 rounded-lg bg-[#1F2329] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#333945] cursor-pointer disabled:opacity-45"
+              className="flex-1"
             >
               GitHub 登录
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -220,13 +218,6 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
               type="button"
               aria-pressed={publicSelected}
               disabled={requesting || checking || tunnelUnavailable}
-              title={
-                tunnelUnavailable
-                  ? '未检测到内置 devtunnel.exe'
-                  : checking
-                    ? '正在检查隧道状态…'
-                    : '切换至公网隧道'
-              }
               onClick={() => void selectPublic()}
               className={`rounded-full px-2 py-0.5 text-[11px] font-medium transition cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                 publicSelected
@@ -238,14 +229,9 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
             </button>
           </div>
           {onClose && (
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭弹窗"
-              className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[#8C94A3] hover:bg-[#F1F3F5] hover:text-[#1F2329] cursor-pointer"
-            >
+            <Button variant="icon" size="icon" onClick={onClose} aria-label="关闭弹窗" className="w-6 h-6">
               <X size={13} />
-            </button>
+            </Button>
           )}
         </div>
       </div>
@@ -255,22 +241,24 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
         <div className="rounded-xl bg-[#F8FAFF] border border-[#BFDBFE] p-2.5 flex flex-col gap-2">
           <div className="text-xs text-[#1E3A8A]">首次开启公网需登录一次，之后一键直连：</div>
           <div className="flex gap-2">
-            <button
-              type="button"
+            <Button
+              variant="accent"
+              size="sm"
               disabled={requesting}
               onClick={() => void startTunnel('microsoft')}
-              className="flex-1 rounded-lg bg-[#2563EB] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] cursor-pointer disabled:opacity-45"
+              className="flex-1"
             >
               微软登录
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
               disabled={requesting}
               onClick={() => void startTunnel('github')}
-              className="flex-1 rounded-lg bg-[#1F2329] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#333945] cursor-pointer disabled:opacity-45"
+              className="flex-1"
             >
               GitHub 登录
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -284,8 +272,9 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
             {devtunnelAuth.userCode || '正在获取验证码...'}
           </div>
           <div className="flex gap-2">
-            <button
-              type="button"
+            <Button
+              variant="accent"
+              size="sm"
               disabled={!devtunnelAuth.userCode}
               onClick={() => {
                 if (devtunnelAuth.userCode) {
@@ -294,22 +283,23 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
                     .catch(() => flash('复制失败'));
                 }
               }}
-              className="flex-1 rounded-lg bg-[#2563EB] px-2.5 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] cursor-pointer disabled:opacity-45"
+              className="flex-1"
             >
               复制验证码
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
               disabled={!devtunnelAuth.verificationUrl}
               onClick={() => {
                 if (devtunnelAuth.verificationUrl) {
                   void openUrl(devtunnelAuth.verificationUrl).catch(() => flash('无法打开浏览器'));
                 }
               }}
-              className="flex-1 rounded-lg bg-white border border-[#93C5FD] px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-[#DBEAFE] cursor-pointer disabled:opacity-45"
+              className="flex-1 bg-white border-[#93C5FD] text-[#1D4ED8] hover:bg-[#DBEAFE]"
             >
               打开登录页
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -317,13 +307,9 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
       {isStarting && (
         <div className="rounded-xl bg-[#F8FAFF] border border-[#DBEAFE] px-3 py-2 flex items-center justify-between text-xs text-[#1D4ED8]">
           <span>正在建立公网隧道…</span>
-          <button
-            type="button"
-            onClick={() => void selectLan()}
-            className="text-xs text-[#5C6472] hover:text-[#1F2329] cursor-pointer"
-          >
+          <Button variant="ghost" size="sm" onClick={() => void selectLan()} className="h-6 px-2 text-xs">
             取消
-          </button>
+          </Button>
         </div>
       )}
 
@@ -335,9 +321,8 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
         type="button"
         disabled={!snapshot}
         aria-label="刷新配对码并踢出已连接设备"
-        title="点击刷新配对码（会断开已连接设备）"
         onClick={() => setConfirmRotate(v => !v)}
-        className="group relative self-center bg-white border border-[#ECEEF2] rounded-2xl p-2.5 transition hover:border-[#CBD5E1] cursor-pointer disabled:cursor-not-allowed"
+        className="group relative self-center bg-white border border-[#ECEEF2] rounded-2xl p-2.5 transition duration-150 hover:border-[#CBD5E1] active:scale-[0.99] cursor-pointer disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]/30"
       >
         {qrSrc ? (
           <img src={qrSrc} alt="配对二维码" className="w-[172px] h-[172px] block" />
@@ -359,20 +344,12 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
         <div className="rounded-xl bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-2 flex items-center justify-between gap-2">
           <span className="text-xs text-[#92400E]">刷新后踢出已连接设备？</span>
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setConfirmRotate(false)}
-              className="rounded-lg bg-white border border-[#E6E8EE] px-2 py-0.5 text-xs text-[#5C6472] hover:bg-[#F4F6F9] cursor-pointer"
-            >
+            <Button variant="secondary" size="sm" onClick={() => setConfirmRotate(false)} className="h-6 px-2 bg-white">
               取消
-            </button>
-            <button
-              type="button"
-              onClick={() => void rotatePairing()}
-              className="rounded-lg bg-[#DC2626] px-2 py-0.5 text-xs font-medium text-white hover:bg-[#B91C1C] cursor-pointer"
-            >
+            </Button>
+            <Button variant="danger" size="sm" onClick={() => void rotatePairing()} className="h-6 px-2">
               确认
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -384,8 +361,8 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
         </div>
 
         <div className="flex gap-2">
-          <button
-            type="button"
+          <Button
+            variant="primary"
             disabled={!tunnelState}
             onClick={() =>
               pairingUrl &&
@@ -393,31 +370,32 @@ export function PairingPanel({ snapshot, call, flash, onClose }: PairingPanelPro
                 .then(() => flash('已复制配对链接'))
                 .catch(() => flash('复制失败'))
             }
-            className="flex-1 rounded-xl bg-[#1F2329] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#333945] cursor-pointer disabled:opacity-45"
+            className="flex-1"
           >
             复制链接
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="secondary"
             disabled={!tunnelState}
             onClick={() =>
               pairingUrl && openUrl(pairingUrl).catch(() => flash('无法打开浏览器'))
             }
-            className="flex-1 rounded-xl bg-[#F4F6F9] border border-[#E6E8EE] px-3 py-1.5 text-xs font-medium text-[#1F2329] hover:bg-[#EBEEF4] cursor-pointer disabled:opacity-45"
+            className="flex-1"
           >
             浏览器打开
-          </button>
+          </Button>
         </div>
 
         {isLoggedIn && isTunnelActive && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={requesting}
             onClick={() => void logoutTunnel()}
-            className="self-center text-[11px] text-[#9CA3AF] hover:text-[#5C6472] cursor-pointer"
+            className="self-center h-6 text-[11px] text-[#9CA3AF] hover:text-[#5C6472]"
           >
             退出隧道账号
-          </button>
+          </Button>
         )}
       </div>
     </section>

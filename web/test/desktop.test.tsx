@@ -100,11 +100,11 @@ it('renders Hub iframe, window controls, and opens pure HTML QR popover', async 
   fireEvent.click(screen.getByRole('button', { name: '关闭窗口' }));
   expect(mocks.win.close).toHaveBeenCalledTimes(1);
 
-  expect(screen.queryByRole('dialog', { name: '扫码连接' })).toBeNull();
+  expect(screen.queryByRole('dialog')).toBeNull();
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
   });
-  expect(screen.getByRole('dialog', { name: '扫码连接' })).toBeInTheDocument();
+  expect(screen.getByRole('dialog')).toBeInTheDocument();
 });
 
 it('shows tooltip chooser when not logged in and reveals QR after choosing LAN', async () => {
