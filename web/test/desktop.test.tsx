@@ -155,6 +155,7 @@ it('shows startup update card at bottom-right and keeps top QR button fixed', as
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name: '立即更新' }));
   });
+  expect(screen.queryByText('发现新版本 v0.3.4')).toBeNull();
   expect(downloadAndInstall).toHaveBeenCalledTimes(1);
   expect(mocks.relaunch).toHaveBeenCalledTimes(1);
 });

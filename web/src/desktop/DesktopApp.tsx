@@ -33,6 +33,9 @@ const THEME = {
       primaryShadow: 'none',
       dangerShadow: 'none',
     },
+    Message: {
+      borderRadiusLG: 8,
+    },
     Segmented: {
       trackBg: '#F3F4F6',
       itemSelectedBg: '#FFFFFF',
@@ -181,6 +184,7 @@ function DesktopShell() {
   const onInstallUpdate = async () => {
     if (!updateInfo || updating) return;
     setUpdating(true);
+    setUpdateDismissed(true);
     void message.loading({ content: `正在下载更新 v${updateInfo.version}…`, key: 'update', duration: 0 });
     try {
       await updateInfo.downloadAndInstall();
@@ -191,6 +195,7 @@ function DesktopShell() {
         key: 'update',
       });
       setUpdating(false);
+      setUpdateDismissed(false);
     }
   };
 
