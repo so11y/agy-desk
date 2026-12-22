@@ -144,12 +144,23 @@ async fn spawn_mock_hub() -> u16 {
     port
 }
 
-async fn spawn_proxy(hub_port: Option<u16>) -> (tempfile::TempDir, Arc<AppState>, u16, String) {
+async fn spawn_proxy(
+    hub_port: Option<u16>,
+) -> (tempfile::TempDir, Arc<AppState>, u16, u16, String) {
     let dir = fixture();
     let std_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = std_listener.local_addr().unwrap().port();
     std_listener.set_nonblocking(true).unwrap();
-    let state = AppState::new(port, dir.path().to_path_buf(), dir.path().to_path_buf()).unwrap();
+    let desktop_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let desktop_port = desktop_listener.local_addr().unwrap().port();
+    desktop_listener.set_nonblocking(true).unwrap();
+    let state = AppState::new(
+        port,
+        desktop_port,
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+    )
+    .unwrap();
     state.hub.set_mock_port(hub_port);
     let token = state
         .tunnel
@@ -162,7 +173,11 @@ async fn spawn_proxy(hub_port: Option<u16>) -> (tempfile::TempDir, Arc<AppState>
     tokio::spawn(async move {
         let _ = serve(std_listener, serve_state).await;
     });
-    (dir, state, port, token)
+    let desk_state = state.clone();
+    tokio::spawn(async move {
+        let _ = serve_desktop(desktop_listener, desk_state).await;
+    });
+    (dir, state, port, desktop_port, token)
 }
 
 async fn send_raw(
@@ -176,7 +191,7 @@ async fn send_raw(
 #[tokio::test]
 async fn pairing_gate_and_host_origin_checks() {
     let hub_port = spawn_mock_hub().await;
-    let (_dir, state, port, token) = spawn_proxy(Some(hub_port)).await;
+    let (_dir, state, port, _desktop_port, token) = spawn_proxy(Some(hub_port)).await;
     let base = format!("http://127.0.0.1:{port}");
 
     // 1. Rejects untrusted Host
@@ -280,7 +295,7 @@ async fn pairing_gate_and_host_origin_checks() {
 #[tokio::test]
 async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     let hub_port = spawn_mock_hub().await;
-    let (_dir, state, port, token) = spawn_proxy(Some(hub_port)).await;
+    let (_dir, state, port, _desktop_port, token) = spawn_proxy(Some(hub_port)).await;
     let lan_ip = Ipv4Addr::new(192, 168, 50, 10);
     state.ips.lock().unwrap().push(lan_ip);
     let base = format!("http://127.0.0.1:{port}");
@@ -378,31 +393,15 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     .unwrap();
     assert!(html.contains("\"csrfToken\":\"mock-csrf-token\""));
 
-    // Desktop loopback bootstrap preserves hostTheme, rewrites frame-ancestors for Tauri iframe, and survives pairing rotation
+    // Desktop loopback bridge requires no gateway cookie, injects csrfToken, rewrites frame-ancestors, and survives pairing rotation
+    state.rotate().unwrap();
     let desk_req = axum::http::Request::builder()
         .method(Method::GET)
-        .uri(format!(
-            "{base}/?desktop={}&hostTheme=light",
-            state.desktop_token
-        ))
-        .header(HOST, format!("localhost:{port}"))
+        .uri(format!("http://127.0.0.1:{_desktop_port}/?hostTheme=light"))
+        .header(HOST, format!("127.0.0.1:{_desktop_port}"))
         .body(Body::empty())
         .unwrap();
-    let resp = send_raw(port, desk_req).await;
-    assert_eq!(resp.status(), StatusCode::FOUND);
-    assert_eq!(
-        resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()),
-        Some("/?hostTheme=light")
-    );
-    state.rotate().unwrap();
-    let desk_after_rotate = axum::http::Request::builder()
-        .method(Method::GET)
-        .uri(format!("{base}/"))
-        .header(HOST, format!("localhost:{port}"))
-        .header(COOKIE, format!("agy_up_desktop={}", state.desktop_token))
-        .body(Body::empty())
-        .unwrap();
-    let resp = send_raw(port, desk_after_rotate).await;
+    let resp = send_raw(_desktop_port, desk_req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let csp = resp
         .headers()
@@ -410,6 +409,25 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
         .and_then(|v| v.to_str().ok())
         .unwrap();
     assert!(csp.contains("http://tauri.localhost"));
+    let desk_html = String::from_utf8(
+        axum::body::to_bytes(Body::new(resp.into_body()), 64 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(desk_html.contains("\"csrfToken\":\"mock-csrf-token\""));
+
+    // Desktop bridge rejects untrusted Origin on POST
+    let bad_desk_post = axum::http::Request::builder()
+        .method(Method::POST)
+        .uri(format!("http://127.0.0.1:{_desktop_port}/echo"))
+        .header(HOST, format!("127.0.0.1:{_desktop_port}"))
+        .header(ORIGIN, "https://evil.example.com")
+        .body(Body::from("x"))
+        .unwrap();
+    let resp = send_raw(_desktop_port, bad_desk_post).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
     state.stop();
 }
@@ -417,7 +435,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
 #[tokio::test]
 async fn proxies_websocket_and_kicks_on_pairing_rotation() {
     let hub_port = spawn_mock_hub().await;
-    let (_dir, state, port, token) = spawn_proxy(Some(hub_port)).await;
+    let (_dir, state, port, _desktop_port, token) = spawn_proxy(Some(hub_port)).await;
 
     let mut req = format!("ws://127.0.0.1:{port}/ws")
         .into_client_request()
@@ -460,7 +478,13 @@ async fn proxies_websocket_and_kicks_on_pairing_rotation() {
 #[test]
 fn tracks_and_resets_remote_clients() {
     let dir = fixture();
-    let state = AppState::new(3188, dir.path().to_path_buf(), dir.path().to_path_buf()).unwrap();
+    let state = AppState::new(
+        3188,
+        3189,
+        dir.path().to_path_buf(),
+        dir.path().to_path_buf(),
+    )
+    .unwrap();
     assert_eq!(state.remote_count(), 0);
     state.record_client(IpAddr::V4(Ipv4Addr::LOCALHOST));
     assert_eq!(state.remote_count(), 0);

@@ -38,12 +38,32 @@ pub fn router(state: Arc<AppState>) -> Router {
     Router::new().fallback(handle).with_state(state)
 }
 
+pub fn desktop_router(state: Arc<AppState>) -> Router {
+    Router::new().fallback(handle_desktop).with_state(state)
+}
+
 pub async fn serve(listener: std::net::TcpListener, state: Arc<AppState>) -> io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let mut shutdown = state.shutdown.subscribe();
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = shutdown.wait_for(|v| *v).await;
+    })
+    .await
+}
+
+pub async fn serve_desktop(
+    listener: std::net::TcpListener,
+    state: Arc<AppState>,
+) -> io::Result<()> {
+    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let mut shutdown = state.shutdown.subscribe();
+    axum::serve(
+        listener,
+        desktop_router(state).into_make_service_with_connect_info::<SocketAddr>(),
     )
     .with_graceful_shutdown(async move {
         let _ = shutdown.wait_for(|v| *v).await;
@@ -92,11 +112,10 @@ fn decode(s: &str) -> Option<String> {
         .map(|s| s.into_owned())
 }
 
-fn cookie_value(headers: &HeaderMap, key: &str) -> Option<String> {
-    let prefix = format!("{key}=");
+fn cookie_token(headers: &HeaderMap) -> Option<String> {
     header(headers, "cookie")
         .split(';')
-        .find_map(|part| part.trim().strip_prefix(&prefix))
+        .find_map(|part| part.trim().strip_prefix("agy_up_token="))
         .and_then(decode)
 }
 
@@ -108,11 +127,7 @@ fn strip_gateway_cookie(headers: &HeaderMap) -> Option<String> {
     let kept: Vec<_> = raw
         .split(';')
         .map(str::trim)
-        .filter(|part| {
-            !part.is_empty()
-                && !part.starts_with("agy_up_token=")
-                && !part.starts_with("agy_up_desktop=")
-        })
+        .filter(|part| !part.is_empty() && !part.starts_with("agy_up_token="))
         .collect();
     (!kept.is_empty()).then(|| kept.join("; "))
 }
@@ -155,7 +170,6 @@ struct Context {
     version: u64,
     authenticated: bool,
     is_desktop: bool,
-    local_loopback: bool,
     secure: bool,
 }
 
@@ -177,15 +191,61 @@ impl Context {
         )
     }
 
-    fn desktop_cookie(&self, token: &str) -> String {
-        format!("agy_up_desktop={token}; Path=/; HttpOnly; SameSite=Lax")
-    }
-
     fn hub_csrf_cookie(&self, csrf: &str) -> String {
         format!(
             "csrfToken={csrf}; Path=/; SameSite=Lax{}",
             if self.secure { "; Secure" } else { "" }
         )
+    }
+
+    fn desktop(state: &AppState, req: &Request) -> Result<Self> {
+        let uri = req.uri();
+        if uri.scheme().is_some()
+            || uri.authority().is_some()
+            || !uri.path().starts_with('/')
+            || uri.path().starts_with("//")
+            || uri
+                .path_and_query()
+                .is_some_and(|p| p.as_str().contains('\\'))
+        {
+            return Err(Error::bad("无效请求路径"));
+        }
+        let headers = req.headers();
+        let peer = req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|a| a.0.ip().to_canonical())
+            .unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+        if !peer.is_loopback() {
+            return Err(Error::new(403, "仅允许本机访问"));
+        }
+        let expected_host = format!("127.0.0.1:{}", state.desktop_port);
+        let host = header(headers, "host").to_ascii_lowercase();
+        if headers.get_all(HOST).iter().count() != 1 || host != expected_host {
+            return Err(Error::new(403, "无效主机"));
+        }
+        let has_origin = headers.contains_key(ORIGIN);
+        if has_origin {
+            let origin = header(headers, "origin");
+            if headers.get_all(ORIGIN).iter().count() != 1
+                || origin != format!("http://{expected_host}")
+            {
+                return Err(Error::new(403, "来源不受信任"));
+            }
+        }
+        let unsafe_method = !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+        if (unsafe_method || headers.contains_key(UPGRADE)) && !has_origin {
+            return Err(Error::new(403, "缺少可信来源"));
+        }
+        let ctx = Self {
+            peer,
+            version: state.tunnel.version(),
+            authenticated: true,
+            is_desktop: true,
+            secure: false,
+        };
+        ctx.check(state)?;
+        Ok(ctx)
     }
 
     fn new(state: &AppState, req: &Request) -> Result<Self> {
@@ -240,18 +300,11 @@ impl Context {
                 return Err(Error::new(403, "来源不受信任"));
             }
         }
-        let local_loopback = local && peer.is_loopback();
-        let desktop_auth = local_loopback
-            && cookie_value(headers, "agy_up_desktop")
-                .as_deref()
-                .is_some_and(|t| state.verify_desktop_token(t));
         let bearer = header(headers, "authorization")
             .strip_prefix("Bearer ")
             .map(str::trim)
             .filter(|t| !t.is_empty());
-        let candidate = bearer
-            .map(str::to_owned)
-            .or_else(|| cookie_value(headers, "agy_up_token"));
+        let candidate = bearer.map(str::to_owned).or_else(|| cookie_token(headers));
         let version = candidate
             .as_deref()
             .and_then(|token| state.tunnel.verify_token(token));
@@ -265,9 +318,8 @@ impl Context {
         let ctx = Self {
             peer,
             version: version.unwrap_or_else(|| state.tunnel.version()),
-            authenticated: desktop_auth || version.is_some(),
-            is_desktop: desktop_auth,
-            local_loopback,
+            authenticated: version.is_some(),
+            is_desktop: false,
             secure: header(headers, "x-forwarded-proto") == "https" || public_host,
         };
         ctx.check(state)?;
@@ -342,6 +394,20 @@ fn strip_cookie_domain(raw: &str) -> String {
         .join(";")
 }
 
+async fn handle_desktop(State(state): State<Arc<AppState>>, req: Request) -> Result<Response> {
+    let ctx = Context::desktop(&state, &req)?;
+    let Some((hub_port, hub_csrf)) = state.hub.target() else {
+        return Err(Error::new(
+            503,
+            "Antigravity Hub 正在启动或未运行，请稍候重试",
+        ));
+    };
+    if *req.method() == Method::GET && is_websocket_upgrade(req.headers()) {
+        return proxy_websocket(state, req, ctx.version, true, ctx.peer, hub_port).await;
+    }
+    proxy_http(&state, &ctx, req, hub_port, hub_csrf.as_deref()).await
+}
+
 async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Response> {
     let ctx = Context::new(&state, &req)?;
     let path = req.uri().path().to_owned();
@@ -381,36 +447,7 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
         return Ok(response);
     }
 
-    // 3. Desktop loopback bootstrap: GET /?desktop=<desktop_token>[&hostTheme=light|dark]
-    if method == Method::GET && path == "/" && ctx.local_loopback {
-        if let Some(desktop) = query_param(req.uri(), "desktop") {
-            if state.verify_desktop_token(&desktop) {
-                let target = match query_param(req.uri(), "hostTheme").as_deref() {
-                    Some("dark") => "/?hostTheme=dark".to_owned(),
-                    Some("light") => "/?hostTheme=light".to_owned(),
-                    _ => "/".to_owned(),
-                };
-                let mut resp = (
-                    StatusCode::FOUND,
-                    [
-                        (LOCATION, target),
-                        (CACHE_CONTROL, "no-store".into()),
-                        (REFERRER_POLICY, "no-referrer".into()),
-                        (SET_COOKIE, ctx.desktop_cookie(&desktop)),
-                    ],
-                )
-                    .into_response();
-                if let Some((_, Some(csrf))) = state.hub.target() {
-                    if let Ok(val) = HeaderValue::from_str(&ctx.hub_csrf_cookie(&csrf)) {
-                        resp.headers_mut().append(SET_COOKIE, val);
-                    }
-                }
-                return Ok(resp);
-            }
-        }
-    }
-
-    // 4. QR link landing: GET /?token=<valid> -> set HttpOnly cookie and redirect to /
+    // 3. QR link landing: GET /?token=<valid> -> set HttpOnly cookie and redirect to /
     if method == Method::GET && path == "/" {
         if let Some(token) = query_param(req.uri(), "token") {
             if state.tunnel.verify_token(&token).is_some() {
@@ -434,7 +471,7 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
         }
     }
 
-    // 5. Require authentication for everything forwarded to agy --hub
+    // 4. Require authentication for everything forwarded to agy --hub
     if !ctx.authenticated {
         if wants_html(&method, &path, req.headers()) {
             if let Some(mut resp) = pair_asset_response(&state, "/__agy_up/pair") {
@@ -455,12 +492,12 @@ async fn handle(State(state): State<Arc<AppState>>, req: Request) -> Result<Resp
         ));
     };
 
-    // 6. WebSocket upgrade proxy
+    // 5. WebSocket upgrade proxy
     if method == Method::GET && is_websocket_upgrade(req.headers()) {
         return proxy_websocket(state, req, ctx.version, ctx.is_desktop, ctx.peer, hub_port).await;
     }
 
-    // 7. Standard + streaming HTTP proxy to 127.0.0.1:<hub_port>
+    // 6. Standard + streaming HTTP proxy to 127.0.0.1:<hub_port>
     proxy_http(&state, &ctx, req, hub_port, hub_csrf.as_deref()).await
 }
 

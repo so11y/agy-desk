@@ -17,7 +17,6 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use subtle::ConstantTimeEq;
 use tauri::{Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::watch;
 use tunnel::Tunnel;
@@ -94,6 +93,7 @@ impl Drop for WsGuard {
 
 struct AppState {
     port: u16,
+    desktop_port: u16,
     resources: PathBuf,
     discovery: Mutex<Discovery>,
     assets: assets::Assets,
@@ -102,7 +102,6 @@ struct AppState {
     proxy_client: proxy::HttpClient,
     ips: Mutex<Vec<Ipv4Addr>>,
     instance: String,
-    desktop_token: String,
     revision: Mutex<u64>,
     http_clients: Mutex<HashMap<IpAddr, Instant>>,
     ws_clients: Mutex<HashMap<IpAddr, usize>>,
@@ -111,13 +110,14 @@ struct AppState {
 }
 
 impl AppState {
-    fn new(port: u16, resources: PathBuf, dir: PathBuf) -> Result<Arc<Self>> {
+    fn new(port: u16, desktop_port: u16, resources: PathBuf, dir: PathBuf) -> Result<Arc<Self>> {
         let changes = watch::channel("state").0;
         let assets = assets::load()?;
         let tunnel = Tunnel::new(port, dir)?.with_changes(changes.clone());
         let hub = HubProcess::new(changes.clone());
         Ok(Arc::new(Self {
             port,
+            desktop_port,
             discovery: Mutex::new(Discovery::find(&resources)),
             resources,
             assets,
@@ -126,7 +126,6 @@ impl AppState {
             proxy_client: proxy::client(),
             ips: Mutex::new(tunnel::interfaces()),
             instance: id(),
-            desktop_token: id(),
             revision: Mutex::new(0),
             http_clients: Mutex::new(HashMap::new()),
             ws_clients: Mutex::new(HashMap::new()),
@@ -135,15 +134,8 @@ impl AppState {
         }))
     }
 
-    fn verify_desktop_token(&self, token: &str) -> bool {
-        self.desktop_token.as_bytes().ct_eq(token.as_bytes()).into()
-    }
-
     fn desktop_frame_url(&self) -> String {
-        format!(
-            "http://localhost:{}/?desktop={}&hostTheme=light",
-            self.port, self.desktop_token
-        )
+        format!("http://127.0.0.1:{}/?hostTheme=light", self.desktop_port)
     }
 
     fn discover(&self, refresh: bool) -> Discovery {
@@ -331,12 +323,16 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         .ok()
         .filter(|p| *p > 0)
         .ok_or("无效的网关端口")?;
-    // Reserve the port before creating or rotating any persisted state.
+    // Reserve the gateway port and a loopback-only desktop iframe bridge port.
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))?;
     listener.set_nonblocking(true)?;
+    let desktop_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let desktop_port = desktop_listener.local_addr()?.port();
+    desktop_listener.set_nonblocking(true)?;
     let home = dirs::home_dir().ok_or("无法定位用户目录")?;
     let state = AppState::new(
         port,
+        desktop_port,
         app.path().resource_dir()?,
         home.join(".gemini/agy-up"),
     )?;
@@ -369,6 +365,10 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     let tunnel = state.tunnel.clone();
     tauri::async_runtime::spawn(async move {
         let _ = tunnel.check_devtunnel_auth(path.as_deref(), 0).await;
+    });
+    let desktop_state = state.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = proxy::serve_desktop(desktop_listener, desktop_state).await;
     });
     let handle = app.handle().clone();
     tauri::async_runtime::spawn(async move {
