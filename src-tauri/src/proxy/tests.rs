@@ -14,8 +14,8 @@ use std::net::{Ipv4Addr, SocketAddr};
 use tokio::net::TcpListener;
 use tokio_tungstenite::{connect_async, tungstenite};
 
-const BOOTSTRAP: &str = r#"<html><script>other={"csrfToken":""};</script>
-<script>window.__APP_CONFIG__={"csrfToken":""};</script>hub-ok</html>"#;
+const BOOTSTRAP: &str = r#"<html><head><script>other={"csrfToken":""};</script>
+<script>window.__APP_CONFIG__={"csrfToken":""};</script></head><body>hub-ok</body></html>"#;
 
 async fn spawn_mock_hub() -> u16 {
     let app = Router::new()
@@ -400,6 +400,7 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     .unwrap();
     assert!(html.contains(r#"other={"csrfToken":""}"#));
     assert!(html.contains(r#"window.__APP_CONFIG__={"csrfToken":"mock-csrf-token"}"#));
+    assert!(!html.contains("padding-right: 144px"));
 
     // Desktop loopback bridge requires no gateway cookie, injects csrfToken, rewrites frame-ancestors, and survives pairing rotation
     state.rotate().unwrap();
@@ -425,6 +426,8 @@ async fn proxies_http_headers_streaming_redirects_and_injects_csrf() {
     )
     .unwrap();
     assert!(desk_html.contains("\"csrfToken\":\"mock-csrf-token\""));
+    assert!(desk_html.contains("padding-right: 144px"));
+    assert!(desk_html.contains("agy-up-drag"));
 
     // Desktop bridge rejects untrusted Origin on POST
     let bad_desk_post = axum::http::Request::builder()

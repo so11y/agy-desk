@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
-import { App as AntdApp, Button, ConfigProvider, Popover, Spin, Tooltip } from 'antd';
+import { App as AntdApp, Button, ConfigProvider, Popover, Spin } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ArrowDownToLine, Copy, Minus, QrCode, RefreshCw, Square, X } from 'lucide-react';
 import { PairingPanel } from './PairingPanel';
@@ -43,13 +43,17 @@ const THEME = {
       itemHoverColor: '#1F2329',
       trackPadding: 2,
     },
-    Tooltip: {
-      colorBgSpotlight: '#1F2329',
-      borderRadius: 8,
-      fontSize: 12,
-    },
   },
 };
+
+function frameOrigin(url: string | null | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
 
 function DesktopShell() {
   const { message } = AntdApp.useApp();
@@ -60,6 +64,7 @@ function DesktopShell() {
   const [updateInfo, setUpdateInfo] = useState<Update | null>(null);
   const [updating, setUpdating] = useState(false);
   const accepted = useRef<DesktopSnapshot | null>(null);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
 
   const flash = useCallback(
     (msg: string) => {
@@ -117,6 +122,26 @@ function DesktopShell() {
       unlisten?.();
     };
   }, [applySnapshot, flash]);
+
+  const hub = snapshot?.hub;
+  const expectedOrigin = frameOrigin(hub?.frameUrl);
+
+  // Receive drag / double-click-maximize intents from empty top-40px bar inside the hub iframe
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (!expectedOrigin || event.origin !== expectedOrigin) return;
+      if (iframeRef.current && event.source !== iframeRef.current.contentWindow) return;
+      const type = (event.data as { type?: string } | null)?.type;
+      const appWindow = getCurrentWindow();
+      if (type === 'agy-up-drag') {
+        void appWindow.startDragging().catch(() => {});
+      } else if (type === 'agy-up-maximize') {
+        void appWindow.toggleMaximize().then(() => appWindow.isMaximized().then(setMaximized)).catch(() => {});
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [expectedOrigin]);
 
   const call: PanelProps['call'] = async (cmd, args, msg) => {
     try {
@@ -184,7 +209,6 @@ function DesktopShell() {
     }
   };
 
-  const hub = snapshot?.hub;
   const hasPath = !!snapshot?.agyPath;
   const isRunning = hub?.status === 'running' && !!hub.frameUrl;
   const isError = hub?.status === 'error' || (!!snapshot && !hasPath);
@@ -193,123 +217,18 @@ function DesktopShell() {
   const remoteCount = snapshot?.clients.remote ?? 0;
 
   const qrTip = publicRunning
-    ? `扫码连接 · 公网运行中${remoteCount > 0 ? `（${remoteCount} 设备）` : ''}`
+    ? `扫码连接（公网运行中${remoteCount > 0 ? `，${remoteCount} 设备` : ''}）`
     : remoteCount > 0
       ? `扫码连接（${remoteCount} 设备）`
-      : '手机扫码连接';
+      : '扫码连接';
 
   return (
-    <div className="h-full w-full flex flex-col bg-white overflow-hidden">
-      {/* Single 36px Frameless Header */}
-      <header
-        onMouseDown={onDragMouseDown}
-        className="h-9 w-full shrink-0 flex items-center justify-between gap-2 pl-3 pr-1.5 bg-white border-b border-[#F0F2F5] select-none cursor-default relative z-50"
-      >
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          <img src="/assets/icon.png" alt="Agy Up" className="w-4 h-4 rounded-[4px] shrink-0" />
-        </div>
-
-        <div className="flex items-center gap-0.5 shrink-0">
-          {updateInfo && (
-            <Button
-              size="small"
-              shape="round"
-              loading={updating}
-              icon={!updating ? <ArrowDownToLine size={12} /> : undefined}
-              onClick={() => void onInstallUpdate()}
-              className="mr-1"
-            >
-              {updating ? '更新中' : `v${updateInfo.version}`}
-            </Button>
-          )}
-
-          <Popover
-            open={pairingOpen}
-            onOpenChange={open => {
-              if (!open && isLoggingIn) return;
-              setPairingOpen(open);
-            }}
-            trigger="click"
-            placement="bottomRight"
-            arrow={false}
-            styles={{
-              container: {
-                padding: 0,
-                borderRadius: 14,
-                border: '1px solid #E5E7EB',
-                boxShadow: '0 4px 14px rgba(15, 23, 42, 0.06)',
-                overflow: 'hidden',
-              },
-            }}
-            content={
-              <div className="w-[312px]" onMouseDown={event => event.stopPropagation()}>
-                <PairingPanel
-                  snapshot={snapshot}
-                  flash={flash}
-                  call={call}
-                  onClose={() => setPairingOpen(false)}
-                />
-              </div>
-            }
-          >
-            <Tooltip title={pairingOpen ? '' : qrTip} placement="bottom">
-              <Button
-                type="text"
-                size="small"
-                shape={remoteCount > 0 ? 'round' : 'circle'}
-                aria-label="扫码连接"
-                className={pairingOpen ? '!bg-[#F0F2F5] !text-[#111827]' : '!text-[#374151]'}
-                icon={<QrCode size={15} strokeWidth={1.7} />}
-              >
-                {remoteCount > 0 ? remoteCount : null}
-              </Button>
-            </Tooltip>
-          </Popover>
-
-          <Tooltip title="最小化" placement="bottom">
-            <Button
-              type="text"
-              size="small"
-              shape="circle"
-              aria-label="最小化"
-              onClick={onMinimize}
-              className="!text-[#4B5563]"
-              icon={<Minus size={14} strokeWidth={1.65} />}
-            />
-          </Tooltip>
-
-          <Tooltip title={maximized ? '还原' : '最大化'} placement="bottom">
-            <Button
-              type="text"
-              size="small"
-              shape="circle"
-              aria-label={maximized ? '还原窗口' : '最大化'}
-              onClick={onToggleMaximize}
-              className="!text-[#4B5563]"
-              icon={
-                maximized ? <Copy size={12} strokeWidth={1.65} /> : <Square size={12} strokeWidth={1.65} />
-              }
-            />
-          </Tooltip>
-
-          <Tooltip title="关闭" placement="bottom">
-            <Button
-              type="text"
-              size="small"
-              shape="circle"
-              aria-label="关闭窗口"
-              onClick={onClose}
-              className="agy-close-btn !text-[#4B5563]"
-              icon={<X size={15} strokeWidth={1.65} />}
-            />
-          </Tooltip>
-        </div>
-      </header>
-
-      {/* Main Content: Official Antigravity Hub iframe */}
-      <main className="flex-1 min-h-0 relative bg-[#F6F7F9]">
+    <div className="h-full w-full relative bg-white overflow-hidden">
+      {/* Full-height Antigravity Hub iframe (merged into one top bar) */}
+      <main className="h-full w-full relative bg-[#F6F7F9]">
         {isRunning && hub?.frameUrl ? (
           <iframe
+            ref={iframeRef}
             key={hub.url ?? hub.frameUrl}
             src={hub.frameUrl}
             title="Antigravity Hub"
@@ -317,30 +236,36 @@ function DesktopShell() {
             className="w-full h-full border-0 block bg-white"
           />
         ) : (
-          <div className="h-full w-full flex flex-col items-center justify-center gap-3 p-6 text-center">
-            {isError ? (
-              <>
-                <div className="text-sm font-medium text-[#DC2626]">Antigravity Hub 启动失败</div>
-                <div className="max-w-md text-xs text-[#6B7280] leading-relaxed">
-                  {hub?.error || '未检测到 agy.exe，请先安装并运行 agy login。'}
-                </div>
-                <Button
-                  type="primary"
-                  loading={restarting}
-                  icon={!restarting ? <RefreshCw size={13} /> : undefined}
-                  onClick={() => void onRestartHub()}
-                  className="mt-1"
-                >
-                  重新启动
-                </Button>
-              </>
-            ) : (
-              <>
-                <Spin />
-                <div className="text-sm font-medium text-[#1F2329]">正在启动 Antigravity…</div>
-                <div className="text-xs text-[#6B7280]">启动完成后会自动加载官方工作台</div>
-              </>
-            )}
+          <div className="h-full w-full flex flex-col">
+            <div
+              onMouseDown={onDragMouseDown}
+              className="h-10 w-full shrink-0 select-none cursor-default"
+            />
+            <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
+              {isError ? (
+                <>
+                  <div className="text-sm font-medium text-[#DC2626]">Antigravity Hub 启动失败</div>
+                  <div className="max-w-md text-xs text-[#6B7280] leading-relaxed">
+                    {hub?.error || '未检测到 agy.exe，请先安装并运行 agy login。'}
+                  </div>
+                  <Button
+                    type="primary"
+                    loading={restarting}
+                    icon={!restarting ? <RefreshCw size={13} /> : undefined}
+                    onClick={() => void onRestartHub()}
+                    className="mt-1"
+                  >
+                    重新启动
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Spin />
+                  <div className="text-sm font-medium text-[#1F2329]">正在启动 Antigravity…</div>
+                  <div className="text-xs text-[#6B7280]">启动完成后会自动加载官方工作台</div>
+                </>
+              )}
+            </div>
           </div>
         )}
 
@@ -355,6 +280,95 @@ function DesktopShell() {
           />
         )}
       </main>
+
+      {/* Top-right single-row overlay controls aligned with Antigravity's 40px header */}
+      <div className="fixed top-0 right-0 h-10 pr-1.5 flex items-center gap-0.5 z-50 select-none">
+        {updateInfo && (
+          <Button
+            size="small"
+            shape="round"
+            loading={updating}
+            icon={!updating ? <ArrowDownToLine size={12} /> : undefined}
+            onClick={() => void onInstallUpdate()}
+            className="mr-1"
+          >
+            {updating ? '更新中' : `v${updateInfo.version}`}
+          </Button>
+        )}
+
+        <Popover
+          open={pairingOpen}
+          onOpenChange={open => {
+            if (!open && isLoggingIn) return;
+            setPairingOpen(open);
+          }}
+          trigger="click"
+          placement="bottomRight"
+          arrow={false}
+          styles={{
+            container: {
+              padding: 0,
+              borderRadius: 14,
+              border: '1px solid #E5E7EB',
+              boxShadow: '0 4px 14px rgba(15, 23, 42, 0.06)',
+              overflow: 'hidden',
+            },
+          }}
+          content={
+            <div className="w-[312px]" onMouseDown={event => event.stopPropagation()}>
+              <PairingPanel
+                snapshot={snapshot}
+                flash={flash}
+                call={call}
+                onClose={() => setPairingOpen(false)}
+              />
+            </div>
+          }
+        >
+          <button
+            type="button"
+            aria-label="扫码连接"
+            title={pairingOpen ? undefined : qrTip}
+            data-active={pairingOpen ? 'true' : undefined}
+            className={`agy-win-btn ${remoteCount > 0 ? '!w-auto px-2' : ''}`}
+          >
+            <QrCode size={15} strokeWidth={1.7} />
+            {remoteCount > 0 && (
+              <span className="text-[11px] font-normal leading-none">{remoteCount}</span>
+            )}
+          </button>
+        </Popover>
+
+        <button
+          type="button"
+          aria-label="最小化"
+          title="最小化"
+          onClick={onMinimize}
+          className="agy-win-btn"
+        >
+          <Minus size={14} strokeWidth={1.65} />
+        </button>
+
+        <button
+          type="button"
+          aria-label={maximized ? '还原窗口' : '最大化'}
+          title={maximized ? '还原' : '最大化'}
+          onClick={onToggleMaximize}
+          className="agy-win-btn"
+        >
+          {maximized ? <Copy size={12} strokeWidth={1.65} /> : <Square size={12} strokeWidth={1.65} />}
+        </button>
+
+        <button
+          type="button"
+          aria-label="关闭窗口"
+          title="关闭"
+          onClick={onClose}
+          className="agy-win-btn agy-win-close"
+        >
+          <X size={15} strokeWidth={1.65} />
+        </button>
+      </div>
     </div>
   );
 }

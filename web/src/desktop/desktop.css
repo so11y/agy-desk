@@ -38,7 +38,41 @@ input {
   user-select: text;
 }
 
-.agy-close-btn:hover {
-  background-color: #fee2e2 !important;
-  color: #dc2626 !important;
+.agy-win-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: #374151;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.agy-win-btn:hover {
+  background-color: rgba(15, 23, 42, 0.06);
+  color: #111827;
+}
+
+.agy-win-btn:active {
+  background-color: rgba(15, 23, 42, 0.1);
+}
+
+.agy-win-btn[data-active="true"] {
+  background-color: rgba(15, 23, 42, 0.08);
+  color: #111827;
+}
+
+.agy-win-close:hover {
+  background-color: #c42b1c;
+  color: #ffffff;
+}
+
+.agy-win-close:active {
+  background-color: #a82316;
+  color: #ffffff;
 }

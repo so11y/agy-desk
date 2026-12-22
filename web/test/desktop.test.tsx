@@ -88,13 +88,11 @@ async function start(loggedIn = true) {
   };
 }
 
-it('renders minimal header, Hub iframe, window controls, and opens AntD QR popover', async () => {
+it('renders full-height Hub iframe, native-tooltip window controls, and opens QR popover', async () => {
   await start(true);
-  expect(screen.getByAltText('Agy Up')).toBeInTheDocument();
-  expect(screen.queryByText('Antigravity')).toBeNull();
-  expect(screen.queryByText('启动中…')).toBeNull();
   const iframe = screen.getByTitle('Antigravity Hub');
   expect(iframe).toHaveAttribute('src', 'http://127.0.0.1:50000/?hostTheme=light');
+  expect(screen.getByRole('button', { name: '关闭窗口' })).toHaveAttribute('title', '关闭');
 
   fireEvent.click(screen.getByRole('button', { name: '最小化' }));
   expect(mocks.win.minimize).toHaveBeenCalledTimes(1);
@@ -109,17 +107,36 @@ it('renders minimal header, Hub iframe, window controls, and opens AntD QR popov
   expect(await screen.findByText('url2')).toBeInTheDocument();
 });
 
-it('keeps dragging and double-click maximize on the header out of the pairing popover', async () => {
-  await start();
-  fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
-  const publicOption = await screen.findByText('公网');
-  fireEvent.mouseDown(publicOption, { button: 0, detail: 1 });
-  fireEvent.mouseDown(publicOption, { button: 0, detail: 2 });
-  expect(mocks.win.startDragging).not.toHaveBeenCalled();
-  expect(mocks.win.toggleMaximize).not.toHaveBeenCalled();
+it('handles verified iframe header drag/maximize messages and rejects untrusted origins', async () => {
+  await start(true);
+  const iframe = screen.getByTitle('Antigravity Hub') as HTMLIFrameElement;
 
-  fireEvent.mouseDown(screen.getByAltText('Agy Up'), { button: 0, detail: 1 });
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      origin: 'https://evil.example.com',
+      source: iframe.contentWindow,
+      data: { type: 'agy-up-drag' },
+    }),
+  );
+  expect(mocks.win.startDragging).not.toHaveBeenCalled();
+
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      origin: 'http://127.0.0.1:50000',
+      source: iframe.contentWindow,
+      data: { type: 'agy-up-drag' },
+    }),
+  );
   expect(mocks.win.startDragging).toHaveBeenCalledTimes(1);
+
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      origin: 'http://127.0.0.1:50000',
+      source: iframe.contentWindow,
+      data: { type: 'agy-up-maximize' },
+    }),
+  );
+  expect(mocks.win.toggleMaximize).toHaveBeenCalledTimes(1);
 });
 
 it('shows chooser when not logged in and reveals QR after choosing LAN', async () => {

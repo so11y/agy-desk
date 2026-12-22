@@ -682,6 +682,22 @@ async fn proxy_http(
                 let range = captures.get(1).unwrap().range();
                 html.replace_range(range, &serde_json::to_string(csrf).unwrap());
             }
+            if ctx.is_desktop && html.contains("</head>") {
+                const DESKTOP_SHELL_HEAD_INJECT: &str = concat!(
+                    "<style>",
+                    ".agy-inset-shell > div.absolute.right-0.z-50 { padding-right: 144px !important; }",
+                    "</style>",
+                    "<script>(function(){",
+                    "window.addEventListener('mousedown',function(e){",
+                    "if(e.button!==0||e.clientY>40)return;",
+                    "var t=e.target;",
+                    "if(t&&t.closest&&t.closest('button,a,input,textarea,select,label,[role=\"button\"],[role=\"menuitem\"],[contenteditable]'))return;",
+                    "window.parent.postMessage({type:e.detail===2?'agy-up-maximize':'agy-up-drag'},'*');",
+                    "});",
+                    "})();</script></head>"
+                );
+                html = html.replacen("</head>", DESKTOP_SHELL_HEAD_INJECT, 1);
+            }
             Body::from(html)
         } else {
             Body::from(raw_bytes)
