@@ -111,7 +111,12 @@ function DesktopShell() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setPairingOpen(false);
     };
+    const preventFileNav = (e: DragEvent) => {
+      e.preventDefault();
+    };
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('dragover', preventFileNav);
+    window.addEventListener('drop', preventFileNav);
 
     check().then(u => {
       if (active && u) setUpdateInfo(u);
@@ -121,6 +126,8 @@ function DesktopShell() {
       active = false;
       window.removeEventListener('resize', syncMaximized);
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('dragover', preventFileNav);
+      window.removeEventListener('drop', preventFileNav);
       unlisten?.();
     };
   }, [applySnapshot, flash]);

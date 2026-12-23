@@ -346,6 +346,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
         .shadow(true)
         .resizable(true)
         .center()
+        .disable_drag_drop_handler()
         .background_color(tauri::window::Color(0xFF, 0xFF, 0xFF, 0xFF))
         .build()?;
 
