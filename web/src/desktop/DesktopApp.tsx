@@ -4,7 +4,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
-import { App as AntdApp, Button, ConfigProvider, Popover } from 'antd';
+import { App as AntdApp, Button, ConfigProvider } from 'antd';
 import zhCN from 'antd/locale/zh_CN';
 import { ArrowDownToLine, Copy, Minus, QrCode, RefreshCw, Square, X } from 'lucide-react';
 import { PairingPanel } from './PairingPanel';
@@ -60,6 +60,7 @@ function DesktopShell() {
   const { message } = AntdApp.useApp();
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
+  const pairingOpenedAtRef = useRef(0);
   const [restarting, setRestarting] = useState(false);
   const [maximized, setMaximized] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<Update | null>(null);
@@ -218,6 +219,11 @@ function DesktopShell() {
   const isLoggingIn = snapshot?.tunnel.devtunnelAuth.status === 'logging_in';
 
   const qrTip = publicRunning ? '扫码连接（公网运行中）' : '扫码连接';
+  const dismissPairing = () => {
+    if (!isLoggingIn && Date.now() - pairingOpenedAtRef.current >= 250) {
+      setPairingOpen(false);
+    }
+  };
 
   return (
     <div className="h-full w-full relative bg-white overflow-hidden">
@@ -264,60 +270,42 @@ function DesktopShell() {
             )}
           </div>
         )}
-
-        {/* Cross-origin iframe click catcher so clicking inside Antigravity dismisses the Popover */}
-        {pairingOpen && (
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 z-40"
-            onClick={() => {
-              if (!isLoggingIn) setPairingOpen(false);
-            }}
-          />
-        )}
       </main>
+
+      {pairingOpen && (
+        <>
+          <div aria-hidden="true" className="fixed inset-0 z-40" onClick={dismissPairing} />
+          <div className="fixed top-10 right-[103px] z-50 w-[272px] rounded-[10px] border border-[#E5E7EB] bg-white shadow-[0_4px_14px_rgba(15,23,42,0.06)] overflow-hidden">
+            <PairingPanel
+              snapshot={snapshot}
+              flash={flash}
+              call={call}
+              onClose={() => setPairingOpen(false)}
+            />
+          </div>
+        </>
+      )}
 
       {/* Top-right single-row overlay controls aligned with Antigravity's 40px header */}
       <div className="fixed top-0 right-0 h-10 pr-1.5 flex items-center gap-0.5 z-50 select-none">
-        <Popover
-          open={pairingOpen}
-          onOpenChange={open => {
-            if (!open && isLoggingIn) return;
-            setPairingOpen(open);
+        <button
+          type="button"
+          aria-label="扫码连接"
+          aria-expanded={pairingOpen}
+          title={pairingOpen ? undefined : qrTip}
+          data-active={pairingOpen ? 'true' : undefined}
+          className="agy-win-btn agy-win-round"
+          onClick={() => {
+            if (pairingOpen) {
+              dismissPairing();
+            } else {
+              pairingOpenedAtRef.current = Date.now();
+              setPairingOpen(true);
+            }
           }}
-          trigger="click"
-          placement="bottomRight"
-          arrow={false}
-          styles={{
-            container: {
-              padding: 0,
-              borderRadius: 10,
-              border: '1px solid #E5E7EB',
-              boxShadow: '0 4px 14px rgba(15, 23, 42, 0.06)',
-              overflow: 'hidden',
-            },
-          }}
-          content={
-            <div className="w-[272px]" onMouseDown={event => event.stopPropagation()}>
-              <PairingPanel
-                snapshot={snapshot}
-                flash={flash}
-                call={call}
-                onClose={() => setPairingOpen(false)}
-              />
-            </div>
-          }
         >
-          <button
-            type="button"
-            aria-label="扫码连接"
-            title={pairingOpen ? undefined : qrTip}
-            data-active={pairingOpen ? 'true' : undefined}
-            className="agy-win-btn agy-win-round"
-          >
-            <QrCode size={15} strokeWidth={1.7} />
-          </button>
-        </Popover>
+          <QrCode size={15} strokeWidth={1.7} />
+        </button>
 
         <button
           type="button"

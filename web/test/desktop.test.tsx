@@ -90,7 +90,7 @@ async function start(loggedIn = true) {
   };
 }
 
-it('renders full-height Hub iframe, native-tooltip window controls, and opens QR popover', async () => {
+it('renders full-height Hub iframe, native-tooltip window controls, and opens QR panel', async () => {
   await start(true);
   const iframe = screen.getByTitle('Antigravity Hub');
   expect(iframe).toHaveAttribute('src', 'http://127.0.0.1:50000/?hostTheme=light');
@@ -107,6 +107,56 @@ it('renders full-height Hub iframe, native-tooltip window controls, and opens QR
     fireEvent.click(screen.getByRole('button', { name: '扫码连接' }));
   });
   expect(await screen.findByText('url2')).toBeInTheDocument();
+});
+
+it('ignores duplicate QR clicks for 250ms and always honors the explicit close button', async () => {
+  await start();
+  const toggle = screen.getByRole('button', { name: '扫码连接' });
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(toggle);
+  now.mockReturnValue(1249);
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByText('url2')).toBeInTheDocument();
+
+  now.mockReturnValue(1250);
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByText('url2')).toBeNull();
+
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', { name: '关闭弹窗' }));
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByText('url2')).toBeNull();
+});
+
+it('guards backdrop clicks on each opening and keeps Escape available during login', async () => {
+  const { send } = await start();
+  const toggle = screen.getByRole('button', { name: '扫码连接' });
+  const backdrop = () => document.querySelector<HTMLElement>('.fixed.inset-0[aria-hidden="true"]')!;
+  const now = vi.spyOn(Date, 'now').mockReturnValue(1000);
+  fireEvent.click(toggle);
+  now.mockReturnValue(1100);
+  fireEvent.click(backdrop());
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  now.mockReturnValue(1250);
+  fireEvent.click(backdrop());
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  fireEvent.click(toggle);
+  fireEvent.click(backdrop());
+  expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const login = snapshot(3, false);
+  login.tunnel.devtunnelAuth.status = 'logging_in';
+  send(login);
+  now.mockReturnValue(1600);
+  fireEvent.click(backdrop());
+  fireEvent.click(toggle);
+  expect(screen.getByText('正在获取验证码…')).toBeInTheDocument();
+  fireEvent.keyDown(window, { key: 'Escape' });
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByText('正在获取验证码…')).toBeNull();
 });
 
 it('handles verified iframe header drag/maximize messages and rejects untrusted origins', async () => {

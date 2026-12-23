@@ -53,6 +53,15 @@ input {
   transition: background-color 120ms ease, color 120ms ease;
 }
 
+.agy-win-btn:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.agy-win-btn:focus-visible {
+  outline: 2px solid rgba(31, 35, 41, 0.28);
+  outline-offset: -2px;
+}
+
 .agy-win-btn:hover {
   background-color: rgba(15, 23, 42, 0.06);
   color: #111827;
